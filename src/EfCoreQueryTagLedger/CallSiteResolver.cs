@@ -1,0 +1,166 @@
+using System.Diagnostics;
+using System.Globalization;
+using System.Reflection;
+using System.Text.RegularExpressions;
+
+namespace EfCoreQueryTagLedger;
+
+/// <summary>
+/// Resolves the call site of a command, first from a <see cref="QueryableCallSiteExtensions.TagCallSite{T}"/> tag
+/// embedded in the SQL, then (optionally) by walking the current stack.
+/// </summary>
+public sealed partial class CallSiteResolver
+{
+    private static readonly string[] _frameworkPrefixes =
+    [
+        "System.", "Microsoft.", "Xunit", "Castle.", "Npgsql", "Pomelo.",
+    ];
+
+    private readonly QueryLedgerOptions _options;
+
+    /// <summary>
+    /// Initializes a new instance of the <see cref="CallSiteResolver"/> class.
+    /// </summary>
+    public CallSiteResolver(QueryLedgerOptions options)
+    {
+        ArgumentNullException.ThrowIfNull(options);
+        _options = options;
+    }
+
+    /// <summary>
+    /// Resolves the call site for the given command text, or returns <see langword="null"/> when none can be found.
+    /// </summary>
+    public CallSite? Resolve(string commandText)
+    {
+        ArgumentNullException.ThrowIfNull(commandText);
+        var tagged = FromTag(commandText);
+        if (tagged is not null)
+        {
+            return tagged;
+        }
+
+        return _options.StackWalkEnabled ? FromStack(new StackTrace(1, true)) : null;
+    }
+
+    /// <summary>
+    /// Parses the call-site tag that <c>TagCallSite</c> places in the SQL comment header.
+    /// When several tags are present (composed queries), the last one wins as the outermost call.
+    /// </summary>
+    public CallSite? FromTag(string commandText)
+    {
+        ArgumentNullException.ThrowIfNull(commandText);
+        CallSite? result = null;
+        foreach (Match match in TagRegex().Matches(commandText))
+        {
+            var line = int.Parse(match.Groups["line"].Value, CultureInfo.InvariantCulture);
+            result = new CallSite(TrimPath(match.Groups["file"].Value), line, match.Groups["member"].Value);
+        }
+
+        return result;
+    }
+
+    /// <summary>
+    /// Finds the first stack frame that belongs to user code and has source information.
+    /// </summary>
+    public CallSite? FromStack(StackTrace trace)
+    {
+        ArgumentNullException.ThrowIfNull(trace);
+        foreach (var frame in trace.GetFrames())
+        {
+            var method = frame.GetMethod();
+            var file = frame.GetFileName();
+            if (method is null || string.IsNullOrEmpty(file) || frame.GetFileLineNumber() <= 0)
+            {
+                continue;
+            }
+
+            if (IsIgnored(method))
+            {
+                continue;
+            }
+
+            return new CallSite(TrimPath(file), frame.GetFileLineNumber(), MemberName(method));
+        }
+
+        return null;
+    }
+
+    internal string TrimPath(string path)
+    {
+        var normalized = path.Replace('\\', '/');
+        if (_options.SourceRoot is { Length: > 0 } root)
+        {
+            var normalizedRoot = root.Replace('\\', '/').TrimEnd('/') + "/";
+            if (normalized.StartsWith(normalizedRoot, StringComparison.OrdinalIgnoreCase))
+            {
+                return normalized[normalizedRoot.Length..];
+            }
+        }
+
+        var slash = normalized.LastIndexOf('/');
+        return slash >= 0 ? normalized[(slash + 1)..] : normalized;
+    }
+
+    private bool IsIgnored(MethodBase method)
+    {
+        if (method.DeclaringType?.Assembly == typeof(CallSiteResolver).Assembly)
+        {
+            return true;
+        }
+
+        var typeName = method.DeclaringType?.FullName ?? string.Empty;
+        foreach (var prefix in _frameworkPrefixes)
+        {
+            if (typeName.StartsWith(prefix, StringComparison.Ordinal) && !IsAllowed(typeName))
+            {
+                return true;
+            }
+        }
+
+        foreach (var prefix in _options.IgnoredNamespaces)
+        {
+            if (typeName.StartsWith(prefix, StringComparison.Ordinal))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private bool IsAllowed(string typeName)
+    {
+        foreach (var prefix in _options.IncludedNamespaces)
+        {
+            if (typeName.StartsWith(prefix, StringComparison.Ordinal))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private static string MemberName(MethodBase method)
+    {
+        // Async state machines and lambdas compile to names like <LoadAsync>d__3.MoveNext or <Main>b__0_1.
+        var type = method.DeclaringType;
+        if (method.Name == "MoveNext" && type is not null)
+        {
+            var m = GeneratedNameRegex().Match(type.Name);
+            if (m.Success)
+            {
+                return m.Groups[1].Value;
+            }
+        }
+
+        var lambda = GeneratedNameRegex().Match(method.Name);
+        return lambda.Success ? lambda.Groups[1].Value : method.Name;
+    }
+
+    [GeneratedRegex(@"^--\s*ledger-site: (?<file>[^|\r\n]*)\|(?<line>\d+)\|(?<member>[^\r\n]*?)\s*$", RegexOptions.Multiline)]
+    private static partial Regex TagRegex();
+
+    [GeneratedRegex(@"^<([^>]+)>")]
+    private static partial Regex GeneratedNameRegex();
+}
