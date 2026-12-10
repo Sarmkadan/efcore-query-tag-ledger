@@ -1,4 +1,5 @@
 using System.Data.Common;
+using System.Runtime.CompilerServices;
 using Microsoft.EntityFrameworkCore.Diagnostics;
 
 namespace EfCoreQueryTagLedger;
@@ -15,6 +16,11 @@ public sealed class CallSiteTagInterceptor : DbCommandInterceptor
     private readonly QueryLedger _ledger;
     private readonly CallSiteResolver _resolver;
     private readonly SqlNormalizerSettings _normalizerSettings;
+
+    // Command objects this interceptor has already counted. Retries re-run the same DbCommand, and with
+    // Comment(false) the text carries no marker to detect them by, so the object itself is the key.
+    private readonly ConditionalWeakTable<DbCommand, object> _countedCommands = new();
+    private static readonly object CountedMarker = new();
 
     /// <summary>
     /// Initializes a new instance of the <see cref="CallSiteTagInterceptor"/> class.
@@ -79,10 +85,41 @@ public sealed class CallSiteTagInterceptor : DbCommandInterceptor
             ? $"{CommentPrefix}fp={fingerprint}"
             : $"{CommentPrefix}fp={fingerprint} site={site.Location} member={site.Member}";
 
+    /// <summary>
+    /// Returns <see langword="true"/> when the leading comment lines of <paramref name="text"/> already contain a
+    /// ledger line, regardless of which interceptor wrote the lines above it.
+    /// </summary>
+    internal static bool HasLedgerHeader(string text)
+    {
+        using var reader = new StringReader(text);
+        for (var line = reader.ReadLine(); line is not null; line = reader.ReadLine())
+        {
+            if (line.StartsWith(CommentPrefix, StringComparison.Ordinal))
+            {
+                return true;
+            }
+
+            if (!line.StartsWith("--", StringComparison.Ordinal))
+            {
+                return false;
+            }
+        }
+
+        return false;
+    }
+
+    // A command is counted once per DbCommand object: a retry re-runs the same object, so it is not a new hit.
+    // Commands that already carry a ledger line in their comment header (for example after a retry, or when another
+    // interceptor prepended its own comment and this one runs again) are skipped without being counted or re-tagged.
     internal void Process(DbCommand command)
     {
         var text = command.CommandText;
-        if (string.IsNullOrWhiteSpace(text) || text.StartsWith(CommentPrefix, StringComparison.Ordinal))
+        if (string.IsNullOrWhiteSpace(text) || HasLedgerHeader(text))
+        {
+            return;
+        }
+
+        if (!_countedCommands.TryAdd(command, CountedMarker))
         {
             return;
         }

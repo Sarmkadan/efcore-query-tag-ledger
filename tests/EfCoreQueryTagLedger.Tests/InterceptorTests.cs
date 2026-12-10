@@ -1,3 +1,4 @@
+using Microsoft.Data.Sqlite;
 using Microsoft.EntityFrameworkCore;
 
 namespace EfCoreQueryTagLedger.Tests;
@@ -184,4 +185,79 @@ public sealed class InterceptorTests : IDisposable
         Assert.Same(QueryLedger.Shared(path), QueryLedger.Shared(path));
         Assert.True(File.Exists(path));
     }
+
+    [Fact]
+    public void Process_CalledTwiceOnSameCommand_CountsOnceAndTagsOnce()
+    {
+        var interceptor = CreateInterceptor("1.0.0");
+        using var command = new SqliteCommand("SELECT \"Id\" FROM \"Blogs\"");
+
+        interceptor.Process(command);
+        interceptor.Process(command);
+
+        Assert.Equal(1, CountLedgerLines(command.CommandText));
+        Assert.Equal(1, Assert.Single(_db.Ledger.GetEntries("1.0.0")).HitCount);
+    }
+
+    [Fact]
+    public void Process_CalledTwiceOnSameCommand_CommentDisabled_CountsOnce()
+    {
+        var interceptor = CreateInterceptor("1.0.0", o => o.Comment(false));
+        using var command = new SqliteCommand("SELECT \"Id\" FROM \"Blogs\"");
+
+        interceptor.Process(command);
+        interceptor.Process(command);
+
+        Assert.Equal("SELECT \"Id\" FROM \"Blogs\"", command.CommandText);
+        Assert.Equal(1, Assert.Single(_db.Ledger.GetEntries("1.0.0")).HitCount);
+    }
+
+    [Fact]
+    public void Process_ForeignInterceptorPrependsComment_OneLedgerLineAndOneHit()
+    {
+        var interceptor = CreateInterceptor("1.0.0");
+        using var command = new SqliteCommand("SELECT \"Id\" FROM \"Blogs\"");
+
+        // A foreign interceptor ahead of ours prepends its own comment, then ours runs.
+        command.CommandText = "-- foreign: traced\n" + command.CommandText;
+        interceptor.Process(command);
+
+        // Its retry prepends another comment on top of the one we already wrote.
+        command.CommandText = "-- foreign: traced\n" + command.CommandText;
+        interceptor.Process(command);
+
+        Assert.Equal(1, CountLedgerLines(command.CommandText));
+        Assert.Contains("-- foreign: traced\n", command.CommandText, StringComparison.Ordinal);
+        Assert.Equal(1, Assert.Single(_db.Ledger.GetEntries("1.0.0")).HitCount);
+    }
+
+    [Fact]
+    public void Process_ForeignInterceptorPrependsComment_NewCommandIsCountedAgain()
+    {
+        var interceptor = CreateInterceptor("1.0.0");
+
+        using (var first = new SqliteCommand("SELECT \"Id\" FROM \"Blogs\""))
+        {
+            first.CommandText = "-- foreign: traced\n" + first.CommandText;
+            interceptor.Process(first);
+        }
+
+        using (var second = new SqliteCommand("SELECT \"Id\" FROM \"Blogs\""))
+        {
+            second.CommandText = "-- foreign: traced\n" + second.CommandText;
+            interceptor.Process(second);
+        }
+
+        Assert.Equal(2, Assert.Single(_db.Ledger.GetEntries("1.0.0")).HitCount);
+    }
+
+    private CallSiteTagInterceptor CreateInterceptor(string build, Action<QueryLedgerOptions>? configure = null)
+    {
+        var options = new QueryLedgerOptions().Store(_db.LedgerPath).Build(build).StackWalk(false);
+        configure?.Invoke(options);
+        return new CallSiteTagInterceptor(options, _db.Ledger);
+    }
+
+    private static int CountLedgerLines(string text) =>
+        text.Split('\n').Count(line => line.StartsWith(CallSiteTagInterceptor.CommentPrefix, StringComparison.Ordinal));
 }
