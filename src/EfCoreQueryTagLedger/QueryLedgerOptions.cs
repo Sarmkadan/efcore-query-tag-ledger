@@ -20,6 +20,9 @@ public sealed class QueryLedgerOptions
     /// <summary>Gets a value indicating whether the fingerprint comment is written into the executed SQL.</summary>
     public bool CommentEnabled { get; private set; } = true;
 
+    /// <summary>Gets a value indicating whether <c>column = ?</c> predicates are normalized as <c>column IN (?...)</c>.</summary>
+    public bool FoldSingleValueEqualityEnabled { get; private set; }
+
     /// <summary>Gets the optional source root that is stripped from captured file paths.</summary>
     public string? SourceRoot { get; private set; }
 
@@ -56,6 +59,16 @@ public sealed class QueryLedgerOptions
     public QueryLedgerOptions Comment(bool enabled)
     {
         CommentEnabled = enabled;
+        return this;
+    }
+
+    /// <summary>
+    /// Enables or disables folding of single-value equality into the <c>IN (?...)</c> shape, so a one-element
+    /// <c>Contains</c> shares a fingerprint with longer lists. Off by default; changing it alters fingerprints.
+    /// </summary>
+    public QueryLedgerOptions FoldSingleValueEquality(bool enabled)
+    {
+        FoldSingleValueEqualityEnabled = enabled;
         return this;
     }
 

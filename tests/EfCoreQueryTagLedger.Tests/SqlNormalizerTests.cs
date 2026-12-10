@@ -83,4 +83,41 @@ public class SqlNormalizerTests
     {
         Assert.Equal("SELECT ?", SqlNormalizer.Normalize("SELECT 'oops"));
     }
+
+    [Fact]
+    public void Normalize_SingleValueEquality_IsKeptByDefault()
+    {
+        const string sql = "SELECT \"b\".\"Id\" FROM \"Blogs\" AS \"b\" WHERE \"b\".\"Id\" = @p0";
+        var expected = "SELECT \"b\".\"Id\" FROM \"Blogs\" AS \"b\" WHERE \"b\".\"Id\" = ?";
+        Assert.Equal(expected, SqlNormalizer.Normalize(sql));
+        Assert.Equal(expected, SqlNormalizer.Normalize(sql, new SqlNormalizerSettings()));
+    }
+
+    [Fact]
+    public void Normalize_FoldSingleValueEquality_MatchesInListOfAnySize()
+    {
+        var settings = new SqlNormalizerSettings { FoldSingleValueEquality = true };
+        const string prefix = "SELECT \"b\".\"Id\" FROM \"Blogs\" AS \"b\" WHERE ";
+        var one = SqlNormalizer.Normalize(prefix + "\"b\".\"Id\" = @p0", settings);
+        var list = SqlNormalizer.Normalize(prefix + "\"b\".\"Id\" IN (@p0, @p1, @p2, @p3, @p4)", settings);
+
+        Assert.Equal("SELECT \"b\".\"Id\" FROM \"Blogs\" AS \"b\" WHERE \"b\".\"Id\" IN (?...)", one);
+        Assert.Equal(list, one);
+    }
+
+    [Fact]
+    public void Normalize_FoldSingleValueEquality_OnlyFoldsPredicates()
+    {
+        var settings = new SqlNormalizerSettings { FoldSingleValueEquality = true };
+
+        Assert.Equal(
+            "UPDATE \"Blogs\" SET \"Rating\" = ? WHERE \"Id\" IN (?...)",
+            SqlNormalizer.Normalize("UPDATE \"Blogs\" SET \"Rating\" = @p0 WHERE \"Id\" = @p1", settings));
+        Assert.Equal(
+            "SELECT A FROM T WHERE LOWER (NAME) = ?",
+            SqlNormalizer.Normalize("SELECT a FROM t WHERE lower(name) = @p0", settings));
+        Assert.Equal(
+            "SELECT A FROM T WHERE ID = ? + ?",
+            SqlNormalizer.Normalize("SELECT a FROM t WHERE id = @p0 + 1", settings));
+    }
 }

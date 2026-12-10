@@ -17,10 +17,16 @@ public static class SqlNormalizer
     /// <summary>
     /// Normalizes the given SQL text.
     /// </summary>
-    public static string Normalize(string sql)
+    public static string Normalize(string sql) => Normalize(sql, new SqlNormalizerSettings());
+
+    /// <summary>
+    /// Normalizes the given SQL text using the given settings.
+    /// </summary>
+    public static string Normalize(string sql, SqlNormalizerSettings settings)
     {
         ArgumentNullException.ThrowIfNull(sql);
-        var tokens = Fold(Tokenize(sql));
+        ArgumentNullException.ThrowIfNull(settings);
+        var tokens = Fold(Tokenize(sql), settings.FoldSingleValueEquality);
         return Join(tokens);
     }
 
@@ -135,7 +141,7 @@ public static class SqlNormalizer
         return tokens;
     }
 
-    internal static List<string> Fold(List<string> tokens)
+    internal static List<string> Fold(List<string> tokens, bool foldSingleValueEquality)
     {
         var result = new List<string>(tokens.Count);
         for (var i = 0; i < tokens.Count; i++)
@@ -152,6 +158,14 @@ public static class SqlNormalizer
                 }
             }
 
+            if (foldSingleValueEquality && IsSingleValueEquality(tokens, result, i))
+            {
+                result.Add("IN");
+                result.Add(FoldedList);
+                i++;
+                continue;
+            }
+
             // A trailing semicolon does not change the query shape.
             if (tokens[i] == ";" && i == tokens.Count - 1)
             {
@@ -163,6 +177,44 @@ public static class SqlNormalizer
 
         return result;
     }
+
+    // Matches "<column> = ?" where the column is a plain or qualified identifier that starts a predicate,
+    // and the placeholder ends the comparison. SET assignments and computed expressions are left alone.
+    private static bool IsSingleValueEquality(List<string> tokens, List<string> result, int i)
+    {
+        if (tokens[i] != "=" || i + 1 >= tokens.Count || tokens[i + 1] != Placeholder)
+        {
+            return false;
+        }
+
+        var n = result.Count;
+        var start = n >= 3 && result[n - 2] == "." && IsIdentifier(result[n - 3]) && IsIdentifier(result[n - 1])
+            ? n - 3
+            : n >= 1 && IsIdentifier(result[n - 1]) ? n - 1 : -1;
+        if (start < 1 || !IsPredicateStart(result[start - 1]))
+        {
+            return false;
+        }
+
+        if (i + 2 == tokens.Count)
+        {
+            return true;
+        }
+
+        return tokens[i + 2] is ")" or "," or ";" or "AND" or "OR" or "ORDER" or "GROUP" or "HAVING" or "LIMIT" or "UNION";
+    }
+
+    private static bool IsIdentifier(string token)
+    {
+        if (token is "" || token is "NULL" or "TRUE" or "FALSE")
+        {
+            return false;
+        }
+
+        return token[0] is '"' or '`' or '[' || char.IsLetter(token[0]) || token[0] is '_' or '#';
+    }
+
+    private static bool IsPredicateStart(string token) => token is "WHERE" or "AND" or "OR" or "ON" or "HAVING" or "WHEN" or "(";
 
     private static int MatchPlaceholderList(List<string> tokens, int start)
     {

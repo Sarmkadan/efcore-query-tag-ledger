@@ -141,6 +141,41 @@ public sealed class InterceptorTests : IDisposable
     }
 
     [Fact]
+    public void ContainsQuery_DefaultOptions_SingleValueKeepsSeparateFingerprint()
+    {
+        using (var ctx = _db.Create("1.0.0"))
+        {
+            int[] one = [1];
+            int[] two = [1, 2];
+            _ = ctx.Blogs.Where(b => one.Contains(b.Id)).TagCallSite("Ids.cs", 1, "ByIds").ToList();
+            _ = ctx.Blogs.Where(b => two.Contains(b.Id)).TagCallSite("Ids.cs", 1, "ByIds").ToList();
+        }
+
+        var entries = _db.Ledger.GetEntries("1.0.0");
+        Assert.Equal(2, entries.Count);
+        Assert.Contains(entries, e => e.NormalizedSql.EndsWith("\"b\".\"Id\" = ?", StringComparison.Ordinal));
+        Assert.Contains(entries, e => e.NormalizedSql.EndsWith("\"b\".\"Id\" IN (?...)", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public void ContainsQuery_FoldSingleValueEquality_ListSizes1_2And5_ShareFingerprint()
+    {
+        using (var ctx = _db.Create("1.0.0", o => o.FoldSingleValueEquality(true)))
+        {
+            int[] one = [1];
+            int[] two = [1, 2];
+            int[] five = [1, 2, 3, 4, 5];
+            _ = ctx.Blogs.Where(b => one.Contains(b.Id)).TagCallSite("Ids.cs", 1, "ByIds").ToList();
+            _ = ctx.Blogs.Where(b => two.Contains(b.Id)).TagCallSite("Ids.cs", 1, "ByIds").ToList();
+            _ = ctx.Blogs.Where(b => five.Contains(b.Id)).TagCallSite("Ids.cs", 1, "ByIds").ToList();
+        }
+
+        var entry = Assert.Single(_db.Ledger.GetEntries("1.0.0"));
+        Assert.EndsWith("IN (?...)", entry.NormalizedSql, StringComparison.Ordinal);
+        Assert.Equal(3, entry.HitCount);
+    }
+
+    [Fact]
     public void UseQueryLedger_WithStorePath_SharesLedgerInstance()
     {
         var path = Path.Combine(_db.Directory2, "shared.db");

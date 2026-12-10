@@ -14,6 +14,7 @@ public sealed class CallSiteTagInterceptor : DbCommandInterceptor
     private readonly QueryLedgerOptions _options;
     private readonly QueryLedger _ledger;
     private readonly CallSiteResolver _resolver;
+    private readonly SqlNormalizerSettings _normalizerSettings;
 
     /// <summary>
     /// Initializes a new instance of the <see cref="CallSiteTagInterceptor"/> class.
@@ -25,6 +26,7 @@ public sealed class CallSiteTagInterceptor : DbCommandInterceptor
         _options = options;
         _ledger = ledger;
         _resolver = new CallSiteResolver(options);
+        _normalizerSettings = new SqlNormalizerSettings { FoldSingleValueEquality = options.FoldSingleValueEqualityEnabled };
     }
 
     /// <inheritdoc />
@@ -85,7 +87,7 @@ public sealed class CallSiteTagInterceptor : DbCommandInterceptor
             return;
         }
 
-        var normalized = SqlNormalizer.Normalize(text);
+        var normalized = SqlNormalizer.Normalize(text, _normalizerSettings);
         var fingerprint = QueryFingerprint.Compute(normalized);
         var site = _resolver.Resolve(text);
         _ledger.Record(_options.BuildLabel, site, fingerprint, normalized);
