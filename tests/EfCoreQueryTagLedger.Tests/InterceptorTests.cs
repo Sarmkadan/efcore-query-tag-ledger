@@ -1,0 +1,152 @@
+using Microsoft.EntityFrameworkCore;
+
+namespace EfCoreQueryTagLedger.Tests;
+
+public sealed class InterceptorTests : IDisposable
+{
+    private readonly TestDb _db = new();
+
+    public void Dispose() => _db.Dispose();
+
+    [Fact]
+    public void TaggedQuery_IsRecordedWithCallSite()
+    {
+        using (var ctx = _db.Create("1.0.0"))
+        {
+            _ = ctx.Blogs.Where(b => b.Rating > 3).TagCallSite().ToList();
+        }
+
+        var entry = Assert.Single(_db.Ledger.GetEntries("1.0.0"));
+        Assert.Equal("InterceptorTests.cs#TaggedQuery_IsRecordedWithCallSite", entry.SiteKey);
+        Assert.StartsWith("InterceptorTests.cs:", entry.Location, StringComparison.Ordinal);
+        Assert.Equal("1.0.0", entry.FirstSeenBuild);
+        Assert.DoesNotContain("ledger-site", entry.NormalizedSql, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void ExecutedSql_ContainsFingerprintComment()
+    {
+        using (var ctx = _db.Create("1.0.0"))
+        {
+            _ = ctx.Blogs.TagCallSite().Count();
+        }
+
+        var entry = Assert.Single(_db.Ledger.GetEntries("1.0.0"));
+        Assert.Contains(_db.ExecutedSql, s => s.Contains("-- query-ledger: fp=" + entry.Fingerprint, StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public void CommentDisabled_SqlIsUntouchedButStillRecorded()
+    {
+        using (var ctx = _db.Create("1.0.0", o => o.Comment(false)))
+        {
+            _ = ctx.Blogs.TagCallSite().ToList();
+        }
+
+        Assert.DoesNotContain(_db.ExecutedSql, s => s.Contains("query-ledger:", StringComparison.Ordinal));
+        Assert.Single(_db.Ledger.GetEntries("1.0.0"));
+    }
+
+    [Fact]
+    public void SameQueryDifferentParameters_SameFingerprint_HitCountIncrements()
+    {
+        using (var ctx = _db.Create("1.0.0"))
+        {
+            foreach (var min in new[] { 1, 3, 5 })
+            {
+                _ = ctx.Blogs.Where(b => b.Rating >= min).TagCallSite().ToList();
+            }
+        }
+
+        var entry = Assert.Single(_db.Ledger.GetEntries("1.0.0"));
+        Assert.Equal(3, entry.HitCount);
+    }
+
+    [Fact]
+    public void Fingerprint_IsStableAcrossContextsAndBuilds()
+    {
+        string Run(string build)
+        {
+            using var ctx = _db.Create(build);
+            _ = ctx.Blogs.Where(b => b.Name == "alpha").OrderBy(b => b.Id).TagCallSite("Fixed.cs", 10, "Load").ToList();
+            return Assert.Single(_db.Ledger.GetEntries(build)).Fingerprint;
+        }
+
+        Assert.Equal(Run("a"), Run("b"));
+        Assert.Equal("a", _db.Ledger.GetEntries("b")[0].FirstSeenBuild);
+    }
+
+    [Fact]
+    public async Task AsyncQuery_IsRecorded()
+    {
+        await using (var ctx = _db.Create("1.0.0"))
+        {
+            _ = await ctx.Blogs.TagCallSite().FirstAsync(b => b.Name == "beta");
+        }
+
+        Assert.Single(_db.Ledger.GetEntries("1.0.0"));
+    }
+
+    [Fact]
+    public void UntaggedQuery_WithStackWalk_ResolvesTestMethod()
+    {
+        using (var ctx = _db.Create("1.0.0"))
+        {
+            _ = ctx.Blogs.ToList();
+        }
+
+        var entry = Assert.Single(_db.Ledger.GetEntries("1.0.0"));
+        Assert.Equal("InterceptorTests.cs#UntaggedQuery_WithStackWalk_ResolvesTestMethod", entry.SiteKey);
+    }
+
+    [Fact]
+    public void UntaggedQuery_WithoutStackWalk_IsKeyedBySql()
+    {
+        using (var ctx = _db.Create("1.0.0", o => o.StackWalk(false)))
+        {
+            _ = ctx.Blogs.ToList();
+        }
+
+        var entry = Assert.Single(_db.Ledger.GetEntries("1.0.0"));
+        Assert.Equal("sql:" + entry.Fingerprint, entry.SiteKey);
+        Assert.Equal(string.Empty, entry.Location);
+    }
+
+    [Fact]
+    public void SaveChanges_IsRecordedAsCommand()
+    {
+        using (var ctx = _db.Create("1.0.0", o => o.StackWalk(false)))
+        {
+            ctx.Blogs.Add(new Blog { Name = "delta", Rating = 1 });
+            ctx.SaveChanges();
+        }
+
+        Assert.Contains(_db.Ledger.GetEntries("1.0.0"), e => e.NormalizedSql.StartsWith("INSERT INTO \"Blogs\"", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public void ContainsQuery_ListsOfTwoAndThree_ShareFingerprint()
+    {
+        using (var ctx = _db.Create("1.0.0"))
+        {
+            int[] small = [1, 2];
+            int[] large = [1, 2, 3];
+            _ = ctx.Blogs.Where(b => small.Contains(b.Id)).TagCallSite("Ids.cs", 1, "ByIds").ToList();
+            _ = ctx.Blogs.Where(b => large.Contains(b.Id)).TagCallSite("Ids.cs", 1, "ByIds").ToList();
+        }
+
+        var entry = Assert.Single(_db.Ledger.GetEntries("1.0.0"));
+        Assert.EndsWith("IN (?...)", entry.NormalizedSql, StringComparison.Ordinal);
+        Assert.Equal(2, entry.HitCount);
+    }
+
+    [Fact]
+    public void UseQueryLedger_WithStorePath_SharesLedgerInstance()
+    {
+        var path = Path.Combine(_db.Directory2, "shared.db");
+        var builder = new DbContextOptionsBuilder<BlogContext>().UseQueryLedger(o => o.Store(path).Build("1.4.2"));
+        Assert.Contains(builder.Options.Extensions, e => e.GetType().Name.Contains("CoreOptionsExtension", StringComparison.Ordinal));
+        Assert.Same(QueryLedger.Shared(path), QueryLedger.Shared(path));
+        Assert.True(File.Exists(path));
+    }
+}
