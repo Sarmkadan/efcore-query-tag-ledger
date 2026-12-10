@@ -1,0 +1,9 @@
+<Solution>
+  <Folder Name="/src/">
+    <Project Path="src/EfCoreQueryTagLedger.Cli/EfCoreQueryTagLedger.Cli.csproj" />
+    <Project Path="src/EfCoreQueryTagLedger/EfCoreQueryTagLedger.csproj" />
+  </Folder>
+  <Folder Name="/tests/">
+    <Project Path="tests/EfCoreQueryTagLedger.Tests/EfCoreQueryTagLedger.Tests.csproj" />
+  </Folder>
+</Solution>
