@@ -1,4 +1,6 @@
 using System.Collections.Concurrent;
+using System.Globalization;
+using System.Threading.Channels;
 using Microsoft.Data.Sqlite;
 
 namespace EfCoreQueryTagLedger;
@@ -6,16 +8,33 @@ namespace EfCoreQueryTagLedger;
 /// <summary>
 /// SQLite-backed store of query shapes per build.
 /// </summary>
-public sealed class QueryLedger
+/// <remarks>
+/// <see cref="Record"/> only enqueues work. A single background writer drains the queue and commits
+/// batches in one transaction per batch, so the file is opened once per batch rather than once per command.
+/// Reads and <see cref="ResetBuild"/> flush the queue first, so they always observe every prior <see cref="Record"/>.
+/// Several instances (or processes) may share one file; SQLite serializes their writes via the busy timeout.
+/// </remarks>
+public sealed class QueryLedger : IDisposable, IAsyncDisposable
 {
+    private const int QueueCapacity = 10_000;
+    private const int BatchLimit = 1_000;
+
     private static readonly ConcurrentDictionary<string, QueryLedger> _shared = new(StringComparer.Ordinal);
 
     private readonly string _connectionString;
-    private readonly Lock _writeLock = new();
+    private readonly Channel<WriteCommand> _queue;
+    private readonly Task _writer;
+    private readonly EventHandler _onProcessExit;
+    private Exception? _writeFault;
+    private int _disposed;
 
     /// <summary>
     /// Initializes a new instance of the <see cref="QueryLedger"/> class and creates the schema if needed.
     /// </summary>
+    /// <remarks>
+    /// Switches the file to WAL journal mode, which persists in the file for later connections.
+    /// Pending records are flushed on process exit; call <see cref="Dispose()"/> to flush deterministically.
+    /// </remarks>
     public QueryLedger(string path)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(path);
@@ -33,6 +52,15 @@ public sealed class QueryLedger
             Pooling = false,
         }.ToString();
         EnsureSchema();
+
+        _queue = Channel.CreateBounded<WriteCommand>(new BoundedChannelOptions(QueueCapacity)
+        {
+            FullMode = BoundedChannelFullMode.Wait,
+            SingleReader = true,
+        });
+        _writer = Task.Run(RunWriterAsync);
+        _onProcessExit = (_, _) => FlushOnExit();
+        AppDomain.CurrentDomain.ProcessExit += _onProcessExit;
     }
 
     /// <summary>Gets the absolute path of the ledger file.</summary>
@@ -45,8 +73,9 @@ public sealed class QueryLedger
         _shared.GetOrAdd(Path.GetFullPath(path), static p => new QueryLedger(p));
 
     /// <summary>
-    /// Records one execution of a query shape.
+    /// Queues one execution of a query shape. Returns before the row is written; blocks only while the queue is full.
     /// </summary>
+    /// <exception cref="ObjectDisposedException">The ledger has been disposed.</exception>
     public void Record(string build, CallSite? site, string fingerprint, string normalizedSql)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(build);
@@ -55,32 +84,37 @@ public sealed class QueryLedger
 
         var siteKey = site?.Key ?? "sql:" + fingerprint;
         var location = site?.Location ?? string.Empty;
+        var created = DateTime.UtcNow.ToString("O", CultureInfo.InvariantCulture);
+        Enqueue(new HitCommand(build, siteKey, fingerprint, location, normalizedSql, created));
+    }
 
-        lock (_writeLock)
+    /// <summary>
+    /// Blocks until every <see cref="Record"/> and <see cref="ResetBuild"/> issued before this call is committed.
+    /// </summary>
+    /// <exception cref="InvalidOperationException">
+    /// A background batch failed to commit since the last flush; the affected records were dropped.
+    /// The underlying exception is the inner exception. The error is reported once and then cleared.
+    /// </exception>
+    public void Flush()
+    {
+        if (Volatile.Read(ref _disposed) == 0)
         {
-            using var connection = Open();
-            using var tx = connection.BeginTransaction();
-            Execute(connection, tx, "INSERT OR IGNORE INTO builds(label, created_utc) VALUES ($b, $t);",
-                ("$b", build), ("$t", DateTime.UtcNow.ToString("O", System.Globalization.CultureInfo.InvariantCulture)));
-            Execute(connection, tx, "INSERT OR IGNORE INTO shapes(fingerprint, normalized_sql, first_seen_build) VALUES ($f, $s, $b);",
-                ("$f", fingerprint), ("$s", normalizedSql), ("$b", build));
-            Execute(connection, tx, """
-                INSERT INTO observations(build, site_key, fingerprint, location, hit_count)
-                VALUES ($b, $k, $f, $l, 1)
-                ON CONFLICT(build, site_key, fingerprint)
-                DO UPDATE SET hit_count = hit_count + 1, location = excluded.location;
-                """,
-                ("$b", build), ("$k", siteKey), ("$f", fingerprint), ("$l", location));
-            tx.Commit();
+            var completion = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            Enqueue(new FlushCommand(completion));
+            completion.Task.GetAwaiter().GetResult();
         }
+
+        ThrowPendingFault();
     }
 
     /// <summary>
     /// Returns all shapes recorded for a build, ordered by call site and fingerprint.
+    /// Pending records are flushed first.
     /// </summary>
     public IReadOnlyList<LedgerEntry> GetEntries(string build)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(build);
+        Flush();
         using var connection = Open();
         using var cmd = connection.CreateCommand();
         cmd.CommandText = """
@@ -104,9 +138,11 @@ public sealed class QueryLedger
 
     /// <summary>
     /// Returns the build labels in the order they were first recorded.
+    /// Pending records are flushed first.
     /// </summary>
     public IReadOnlyList<string> GetBuilds()
     {
+        Flush();
         using var connection = Open();
         using var cmd = connection.CreateCommand();
         cmd.CommandText = "SELECT label FROM builds ORDER BY rowid;";
@@ -127,18 +163,183 @@ public sealed class QueryLedger
 
     /// <summary>
     /// Deletes all observations of a build so a re-run of the test suite starts from zero hit counts.
-    /// First-seen information of shapes is kept.
+    /// First-seen information of shapes is kept. Returns after the deletion is committed.
     /// </summary>
     public void ResetBuild(string build)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(build);
-        lock (_writeLock)
+        Enqueue(new ResetCommand(build));
+        Flush();
+    }
+
+    /// <summary>
+    /// Flushes pending records, then stops the background writer. Later calls to <see cref="Record"/> throw.
+    /// </summary>
+    public void Dispose()
+    {
+        if (!BeginDispose())
         {
-            using var connection = Open();
-            using var tx = connection.BeginTransaction();
-            Execute(connection, tx, "DELETE FROM observations WHERE build = $b;", ("$b", build));
-            Execute(connection, tx, "DELETE FROM builds WHERE label = $b;", ("$b", build));
-            tx.Commit();
+            return;
+        }
+
+        _writer.GetAwaiter().GetResult();
+    }
+
+    /// <summary>
+    /// Asynchronously flushes pending records, then stops the background writer. Later calls to <see cref="Record"/> throw.
+    /// </summary>
+    public async ValueTask DisposeAsync()
+    {
+        if (!BeginDispose())
+        {
+            return;
+        }
+
+        await _writer.ConfigureAwait(false);
+    }
+
+    private bool BeginDispose()
+    {
+        if (Interlocked.Exchange(ref _disposed, 1) != 0)
+        {
+            return false;
+        }
+
+        AppDomain.CurrentDomain.ProcessExit -= _onProcessExit;
+        _queue.Writer.TryComplete();
+        return true;
+    }
+
+    private void FlushOnExit()
+    {
+        try
+        {
+            Flush();
+        }
+        catch (InvalidOperationException)
+        {
+            // Nothing can report a write failure once the process is exiting.
+        }
+    }
+
+    private void Enqueue(WriteCommand command)
+    {
+        ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
+        try
+        {
+            _queue.Writer.WriteAsync(command).AsTask().GetAwaiter().GetResult();
+        }
+        catch (ChannelClosedException)
+        {
+            throw new ObjectDisposedException(nameof(QueryLedger));
+        }
+    }
+
+    private void ThrowPendingFault()
+    {
+        var fault = Interlocked.Exchange(ref _writeFault, null);
+        if (fault is not null)
+        {
+            throw new InvalidOperationException("Query ledger write failed; some records were not stored.", fault);
+        }
+    }
+
+    private async Task RunWriterAsync()
+    {
+        var batch = new List<WriteCommand>(BatchLimit);
+        SqliteConnection? connection = null;
+        try
+        {
+            while (await _queue.Reader.WaitToReadAsync().ConfigureAwait(false))
+            {
+                batch.Clear();
+                while (batch.Count < BatchLimit && _queue.Reader.TryRead(out var command))
+                {
+                    batch.Add(command);
+                }
+
+                try
+                {
+                    connection ??= Open();
+                    WriteBatch(connection, batch);
+                }
+                catch (Exception ex)
+                {
+                    connection?.Dispose();
+                    connection = null;
+                    Interlocked.CompareExchange(ref _writeFault, ex, null);
+                }
+                finally
+                {
+                    foreach (var flush in batch.OfType<FlushCommand>())
+                    {
+                        flush.Completion.TrySetResult();
+                    }
+                }
+            }
+        }
+        finally
+        {
+            connection?.Dispose();
+        }
+    }
+
+    private static void WriteBatch(SqliteConnection connection, List<WriteCommand> batch)
+    {
+        using var tx = connection.BeginTransaction();
+        using var insertBuild = Prepare(connection, tx, "INSERT OR IGNORE INTO builds(label, created_utc) VALUES ($b, $t);", "$b", "$t");
+        using var insertShape = Prepare(connection, tx, "INSERT OR IGNORE INTO shapes(fingerprint, normalized_sql, first_seen_build) VALUES ($f, $s, $b);", "$f", "$s", "$b");
+        using var upsertObservation = Prepare(connection, tx, """
+            INSERT INTO observations(build, site_key, fingerprint, location, hit_count)
+            VALUES ($b, $k, $f, $l, $n)
+            ON CONFLICT(build, site_key, fingerprint)
+            DO UPDATE SET hit_count = hit_count + excluded.hit_count, location = excluded.location;
+            """, "$b", "$k", "$f", "$l", "$n");
+
+        // Hits are summed per observation key and written once per batch, after any reset that follows them.
+        var pending = new Dictionary<(string Build, string SiteKey, string Fingerprint), (string Location, long Count)>();
+        foreach (var command in batch)
+        {
+            switch (command)
+            {
+                case HitCommand hit:
+                    insertBuild.Parameters["$b"].Value = hit.Build;
+                    insertBuild.Parameters["$t"].Value = hit.CreatedUtc;
+                    insertBuild.ExecuteNonQuery();
+
+                    insertShape.Parameters["$f"].Value = hit.Fingerprint;
+                    insertShape.Parameters["$s"].Value = hit.NormalizedSql;
+                    insertShape.Parameters["$b"].Value = hit.Build;
+                    insertShape.ExecuteNonQuery();
+
+                    var key = (hit.Build, hit.SiteKey, hit.Fingerprint);
+                    pending.TryGetValue(key, out var total);
+                    pending[key] = (hit.Location, total.Count + 1);
+                    break;
+
+                case ResetCommand reset:
+                    WriteObservations(upsertObservation, pending);
+                    pending.Clear();
+                    Execute(connection, tx, "DELETE FROM observations WHERE build = $b;", ("$b", reset.Build));
+                    Execute(connection, tx, "DELETE FROM builds WHERE label = $b;", ("$b", reset.Build));
+                    break;
+            }
+        }
+
+        WriteObservations(upsertObservation, pending);
+        tx.Commit();
+    }
+
+    private static void WriteObservations(SqliteCommand upsert, Dictionary<(string Build, string SiteKey, string Fingerprint), (string Location, long Count)> pending)
+    {
+        foreach (var (key, value) in pending)
+        {
+            upsert.Parameters["$b"].Value = key.Build;
+            upsert.Parameters["$k"].Value = key.SiteKey;
+            upsert.Parameters["$f"].Value = key.Fingerprint;
+            upsert.Parameters["$l"].Value = value.Location;
+            upsert.Parameters["$n"].Value = value.Count;
+            upsert.ExecuteNonQuery();
         }
     }
 
@@ -154,28 +355,45 @@ public sealed class QueryLedger
 
     private void EnsureSchema()
     {
-        lock (_writeLock)
+        using var connection = Open();
+        using (var journal = connection.CreateCommand())
         {
-            using var connection = Open();
-            using var tx = connection.BeginTransaction();
-            Execute(connection, tx, """
-                CREATE TABLE IF NOT EXISTS builds(
-                    label TEXT PRIMARY KEY,
-                    created_utc TEXT NOT NULL);
-                CREATE TABLE IF NOT EXISTS shapes(
-                    fingerprint TEXT PRIMARY KEY,
-                    normalized_sql TEXT NOT NULL,
-                    first_seen_build TEXT NOT NULL);
-                CREATE TABLE IF NOT EXISTS observations(
-                    build TEXT NOT NULL,
-                    site_key TEXT NOT NULL,
-                    fingerprint TEXT NOT NULL,
-                    location TEXT NOT NULL,
-                    hit_count INTEGER NOT NULL,
-                    PRIMARY KEY(build, site_key, fingerprint));
-                """);
-            tx.Commit();
+            // journal_mode cannot be changed inside a transaction; WAL lets readers proceed while a writer commits.
+            journal.CommandText = "PRAGMA journal_mode = WAL;";
+            journal.ExecuteScalar();
         }
+
+        using var tx = connection.BeginTransaction();
+        Execute(connection, tx, """
+            CREATE TABLE IF NOT EXISTS builds(
+                label TEXT PRIMARY KEY,
+                created_utc TEXT NOT NULL);
+            CREATE TABLE IF NOT EXISTS shapes(
+                fingerprint TEXT PRIMARY KEY,
+                normalized_sql TEXT NOT NULL,
+                first_seen_build TEXT NOT NULL);
+            CREATE TABLE IF NOT EXISTS observations(
+                build TEXT NOT NULL,
+                site_key TEXT NOT NULL,
+                fingerprint TEXT NOT NULL,
+                location TEXT NOT NULL,
+                hit_count INTEGER NOT NULL,
+                PRIMARY KEY(build, site_key, fingerprint));
+            """);
+        tx.Commit();
+    }
+
+    private static SqliteCommand Prepare(SqliteConnection connection, SqliteTransaction tx, string sql, params string[] parameterNames)
+    {
+        var cmd = connection.CreateCommand();
+        cmd.Transaction = tx;
+        cmd.CommandText = sql;
+        foreach (var name in parameterNames)
+        {
+            cmd.Parameters.Add(new SqliteParameter(name, SqliteType.Text));
+        }
+
+        return cmd;
     }
 
     private static void Execute(SqliteConnection connection, SqliteTransaction tx, string sql, params (string Name, object Value)[] parameters)
@@ -190,4 +408,12 @@ public sealed class QueryLedger
 
         cmd.ExecuteNonQuery();
     }
+
+    private abstract record WriteCommand;
+
+    private sealed record HitCommand(string Build, string SiteKey, string Fingerprint, string Location, string NormalizedSql, string CreatedUtc) : WriteCommand;
+
+    private sealed record ResetCommand(string Build) : WriteCommand;
+
+    private sealed record FlushCommand(TaskCompletionSource Completion) : WriteCommand;
 }

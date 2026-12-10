@@ -70,6 +70,7 @@ public sealed class TestDb : IDisposable
 
     public void Dispose()
     {
+        Ledger.Dispose();
         _connection.Dispose();
         try
         {
