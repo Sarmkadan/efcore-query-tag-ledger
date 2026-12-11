@@ -33,7 +33,7 @@ internal static class CliRunner
                 "builds" => Builds(parsed, stdout),
                 "show" => Show(parsed, stdout),
                 "help" or "--help" => Help(stdout),
-                _ => throw new CliException($"Unknown command '{parsed.Command}'."),
+                _ => throw new CliException($"Unknown command '{args[0]}'."),
             };
         }
         catch (Exception ex) when (ex is CliException or ArgumentException)
