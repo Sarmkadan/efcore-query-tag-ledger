@@ -1,0 +1,1 @@
+SELECT "b"."Id", "b"."Name" FROM "Blogs" AS "b" WHERE "b"."Rating" > ?::DOUBLE PRECISION AND "b"."Name" <> ? ORDER BY "b"."Name" LIMIT ? OFFSET ?

@@ -43,7 +43,7 @@ public static class SqlNormalizer
             {
                 i++;
             }
-            else if (c == '-' && Peek(sql, i + 1) == '-')
+            else if ((c == '-' && Peek(sql, i + 1) == '-') || (c == '#' && IsHashComment(sql, i)))
             {
                 while (i < sql.Length && sql[i] != '\n')
                 {
@@ -125,7 +125,7 @@ public static class SqlNormalizer
             }
             else if (IsWordChar(c))
             {
-                var end = SkipWord(sql, i);
+                var end = SkipIdentifier(sql, i);
                 var word = sql[i..end];
                 if (word.Length == 1 && "NnEeXx".Contains(word[0], StringComparison.Ordinal) && Peek(sql, end) == '\'')
                 {
@@ -372,6 +372,21 @@ public static class SqlNormalizer
 
         return i;
     }
+
+    // Unquoted identifiers may contain "$" after their first character (Postgres, MySQL, SQL Server), so "item$id" is one word.
+    private static int SkipIdentifier(string s, int i)
+    {
+        while (i < s.Length && (IsWordChar(s[i]) || s[i] == '$'))
+        {
+            i++;
+        }
+
+        return i;
+    }
+
+    // MySQL "#" starts a line comment when followed by whitespace or the end of input. SQL Server temp tables
+    // ("#Recent") have no space after "#", so they stay identifiers.
+    private static bool IsHashComment(string s, int i) => i + 1 >= s.Length || char.IsWhiteSpace(s[i + 1]);
 
     private static int SkipQuoted(string s, int start, char quote)
     {

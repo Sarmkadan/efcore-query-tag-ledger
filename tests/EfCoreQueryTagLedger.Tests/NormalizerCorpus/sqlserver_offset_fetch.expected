@@ -1,0 +1,1 @@
+SELECT [b].[Id], [b].[Name] FROM [Blogs] AS [b] WHERE [b].[Name] LIKE ? ORDER BY [b].[Name] OFFSET ? ROWS FETCH NEXT ? ROWS ONLY

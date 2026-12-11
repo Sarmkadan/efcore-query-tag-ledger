@@ -1,0 +1,1 @@
+SELECT TOP (?) [b].[Id], [b].[Name], [b].[Rating] FROM [Blogs] AS [b] WHERE [b].[Rating] > ? AND [b].[Name] <> ? ORDER BY [b].[Name]

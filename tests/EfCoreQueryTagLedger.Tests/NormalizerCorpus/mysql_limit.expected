@@ -1,0 +1,1 @@
+SELECT `b`.`Id`, `b`.`Name` FROM `Blogs` AS `b` WHERE `b`.`Rating` > ? AND `b`.`Name` = ? ORDER BY `b`.`Name` LIMIT ?, ?

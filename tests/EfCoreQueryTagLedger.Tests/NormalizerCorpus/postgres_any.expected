@@ -1,0 +1,1 @@
+SELECT "b"."Id", "b"."Name" FROM "Blogs" AS "b" WHERE "b"."Id" = ANY (?) OR "b"."Name" = ANY (?) ORDER BY "b"."Name"

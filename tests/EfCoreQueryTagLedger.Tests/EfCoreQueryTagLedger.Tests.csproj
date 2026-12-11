@@ -23,6 +23,10 @@
   </ItemGroup>
 
   <ItemGroup>
+    <EmbeddedResource Include="NormalizerCorpus\*.sql;NormalizerCorpus\*.expected" />
+  </ItemGroup>
+
+  <ItemGroup>
     <ProjectReference Include="..\..\src\EfCoreQueryTagLedger\EfCoreQueryTagLedger.csproj" />
     <ProjectReference Include="..\..\src\EfCoreQueryTagLedger.Cli\EfCoreQueryTagLedger.Cli.csproj" />
   </ItemGroup>
