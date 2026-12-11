@@ -183,26 +183,49 @@ public sealed partial class CallSiteResolver
         return typeName.Length == prefix.Length || typeName[prefix.Length] is '.' or '+';
     }
 
+    // The reported member is the source method that wrote the query, not the compiler-generated frame:
+    //   <LoadAsync>d__3.MoveNext         async or iterator state machine -> LoadAsync
+    //   <Main>b__0_1                     lambda                          -> Main
+    //   <Outer>g__Inner|0_0              local function                  -> Outer
+    //   <<Outer>g__Inner|0_0>d__1.MoveNext  async local function         -> Outer
+    // Generated names nest, so the outermost <...> group is unwrapped until a plain name remains. The group is
+    // matched by depth, not by the first '>', because the inner group contains '>' itself.
     private static string MemberName(MethodBase method)
     {
-        // Async state machines and lambdas compile to names like <LoadAsync>d__3.MoveNext or <Main>b__0_1.
+        var name = method.Name;
         var type = method.DeclaringType;
-        if (method.Name == "MoveNext" && type is not null)
+        if (name == "MoveNext" && type is not null && type.Name.StartsWith('<'))
         {
-            var m = GeneratedNameRegex().Match(type.Name);
-            if (m.Success)
+            name = type.Name;
+        }
+
+        while (name.StartsWith('<') && EnclosingGroup(name) is { Length: > 0 } inner)
+        {
+            name = inner;
+        }
+
+        return name;
+    }
+
+    // Returns the text between the leading '<' and its matching '>', or null when the group is not closed.
+    private static string? EnclosingGroup(string name)
+    {
+        var depth = 0;
+        for (var i = 0; i < name.Length; i++)
+        {
+            if (name[i] == '<')
             {
-                return m.Groups[1].Value;
+                depth++;
+            }
+            else if (name[i] == '>' && --depth == 0)
+            {
+                return name[1..i];
             }
         }
 
-        var lambda = GeneratedNameRegex().Match(method.Name);
-        return lambda.Success ? lambda.Groups[1].Value : method.Name;
+        return null;
     }
 
     [GeneratedRegex(@"^--\s*ledger-site: (?<file>.*)\|(?<line>\d+)\|(?<member>[^\r\n]*?)\s*$")]
     private static partial Regex TagRegex();
-
-    [GeneratedRegex(@"^<([^>]+)>")]
-    private static partial Regex GeneratedNameRegex();
 }
