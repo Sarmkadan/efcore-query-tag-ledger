@@ -227,4 +227,93 @@ public sealed class CliTests : IDisposable
         Assert.Equal(CliRunner.UsageError, code);
         Assert.Contains("The ledger has no builds yet.", err, StringComparison.Ordinal);
     }
+
+    [Fact]
+    public void Diff_ChangesWithoutFailFlag_ReturnsZero()
+    {
+        Seed();
+        var (code, output, _) = Run("diff", "--store", _db.LedgerPath, "--from", "1.4.1", "--to", "1.4.2");
+        Assert.Equal(CliRunner.Success, code);
+        Assert.Contains("Repo.cs#List", output, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Diff_FailOnChange_NoChanges_ReturnsZero()
+    {
+        Seed();
+        var (code, output, _) = Run("diff", "--store", _db.LedgerPath, "--from", "1.4.1", "--to", "1.4.1", "--fail-on-change");
+        Assert.Equal(CliRunner.Success, code);
+        Assert.Contains("No query shape changes", output, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Diff_TextFormat_WritesSummaryLine()
+    {
+        Seed();
+        var (code, output, _) = Run("diff", "--store", _db.LedgerPath, "--from", "1.4.1", "--to", "1.4.2", "--format", "text");
+        Assert.Equal(CliRunner.Success, code);
+        Assert.StartsWith("Query ledger 1.4.1 -> 1.4.2: 0 added, 0 removed, 1 changed, 0 unchanged", output, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Diff_WithOutput_PrintsOnlyWroteLine()
+    {
+        Seed();
+        var artifact = Path.Combine(_db.Directory2, "report.md");
+        var (code, output, _) = Run("diff", "--store", _db.LedgerPath, "--from", "1.4.1", "--to", "1.4.2", "--output", artifact);
+        Assert.Equal(CliRunner.Success, code);
+        Assert.Equal("Wrote 1 change(s) to " + artifact, output.Trim());
+        Assert.DoesNotContain("###", output, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Diff_UnknownFormat_IsUsageError()
+    {
+        Seed();
+        var (code, output, err) = Run("diff", "--store", _db.LedgerPath, "--from", "1.4.1", "--to", "1.4.2", "--format", "xml");
+        Assert.Equal(CliRunner.UsageError, code);
+        Assert.Contains("Unknown format 'xml'", err, StringComparison.Ordinal);
+        Assert.Empty(output);
+    }
+
+    [Fact]
+    public void UnknownCommand_IsUsageError()
+    {
+        var (code, output, err) = Run("frobnicate");
+        Assert.Equal(CliRunner.UsageError, code);
+        Assert.Contains("Unknown command 'frobnicate'.", err, StringComparison.Ordinal);
+        Assert.Empty(output);
+    }
+
+    [Fact]
+    public void Errors_GoToStderrWithUsage_StdoutEmpty()
+    {
+        string[][] failing =
+        [
+            ["frobnicate"],
+            ["diff", "--bogus"],
+            ["diff", "--from"],
+            ["diff", "--from", "--to", "b"],
+            ["diff", "--fail-on-change=true"],
+            ["diff", "--store", Path.Combine(_db.Directory2, "missing.db"), "--from", "a", "--to", "b"],
+        ];
+
+        foreach (var args in failing)
+        {
+            var (code, output, err) = Run(args);
+            Assert.True(code == CliRunner.UsageError, $"exit code {code} for {string.Join(' ', args)}");
+            Assert.StartsWith("error: ", err, StringComparison.Ordinal);
+            Assert.Contains("Usage:", err, StringComparison.Ordinal);
+            Assert.Empty(output);
+        }
+    }
+
+    [Fact]
+    public void Diff_UpperCaseCommand_Works()
+    {
+        Seed();
+        var (code, output, _) = Run("DIFF", "--store", _db.LedgerPath, "--from", "1.4.1", "--to", "1.4.2", "--format", "text");
+        Assert.Equal(CliRunner.Success, code);
+        Assert.Contains("Query ledger 1.4.1 -> 1.4.2:", output, StringComparison.Ordinal);
+    }
 }
