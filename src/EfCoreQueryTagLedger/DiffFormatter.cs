@@ -29,7 +29,7 @@ public static class DiffFormatter
         ArgumentNullException.ThrowIfNull(diff);
         var sb = new StringBuilder();
         var ci = CultureInfo.InvariantCulture;
-        sb.Append(ci, $"## Query ledger: `{diff.From}` -> `{diff.To}`").Append('\n').Append('\n');
+        sb.Append(ci, $"## Query ledger: {InlineCode(diff.From)} -> {InlineCode(diff.To)}").Append('\n').Append('\n');
         if (!diff.HasChanges)
         {
             sb.Append(ci, $"No query shape changes ({diff.Unchanged} unchanged call sites).").Append('\n');
@@ -89,7 +89,7 @@ public static class DiffFormatter
         sb.Append('\n').Append(ci, $"### {title}\n");
         foreach (var change in changes)
         {
-            sb.Append('\n').Append(ci, $"**{Label(change)}**\n\n");
+            sb.Append('\n').Append(ci, $"**{InlineCode(Label(change))}**\n\n");
             if (second is null)
             {
                 Block(sb, first(change));
@@ -106,13 +106,51 @@ public static class DiffFormatter
 
     private static void Block(StringBuilder sb, IReadOnlyList<LedgerEntry> entries)
     {
-        sb.Append("```sql\n");
+        var fence = FenceFor(entries.Select(e => e.NormalizedSql));
+        sb.Append(fence).Append("sql\n");
         foreach (var e in entries)
         {
             sb.Append(CultureInfo.InvariantCulture, $"-- {e.Fingerprint} (hits: {e.HitCount}, first seen: {e.FirstSeenBuild})\n{e.NormalizedSql}\n");
         }
 
-        sb.Append("```\n\n");
+        sb.Append(fence).Append("\n\n");
+    }
+
+    /// <summary>
+    /// Wraps text in a code span whose delimiter is one backtick longer than the longest run in the text.
+    /// Line breaks become spaces so the span stays on one line.
+    /// </summary>
+    private static string InlineCode(string text)
+    {
+        var flat = text.ReplaceLineEndings(" ");
+        var delimiter = new string('`', LongestBacktickRun(flat) + 1);
+        var pad = flat.StartsWith('`') || flat.EndsWith('`') ? " " : string.Empty;
+        return delimiter + pad + flat + pad + delimiter;
+    }
+
+    /// <summary>Returns a backtick fence of at least three backticks that is longer than any backtick run in the contents.</summary>
+    private static string FenceFor(IEnumerable<string> contents)
+    {
+        var longest = 0;
+        foreach (var content in contents)
+        {
+            longest = Math.Max(longest, LongestBacktickRun(content));
+        }
+
+        return new string('`', Math.Max(3, longest + 1));
+    }
+
+    private static int LongestBacktickRun(string text)
+    {
+        var longest = 0;
+        var current = 0;
+        foreach (var ch in text)
+        {
+            current = ch == '`' ? current + 1 : 0;
+            longest = Math.Max(longest, current);
+        }
+
+        return longest;
     }
 
     private static string Label(ShapeChange change) =>
