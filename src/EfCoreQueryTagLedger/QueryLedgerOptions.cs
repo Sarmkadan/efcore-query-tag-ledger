@@ -72,13 +72,22 @@ public sealed class QueryLedgerOptions
         return this;
     }
 
-    /// <summary>Strips the given directory prefix from captured file paths so ledgers match across machines.</summary>
+    /// <summary>
+    /// Strips the given directory prefix from captured file paths so ledgers match across machines.
+    /// A relative root is resolved against the current directory at the time of this call.
+    /// </summary>
     public QueryLedgerOptions RelativeTo(string sourceRoot)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(sourceRoot);
-        SourceRoot = sourceRoot;
+        SourceRoot = IsAbsoluteRoot(sourceRoot) ? sourceRoot : Path.GetFullPath(sourceRoot);
         return this;
     }
+
+    internal static bool IsDriveRooted(string root) =>
+        root.Length >= 3 && char.IsAsciiLetter(root[0]) && root[1] == ':' && (root[2] == '\\' || root[2] == '/');
+
+    private static bool IsAbsoluteRoot(string root) =>
+        root[0] is '/' or '\\' || IsDriveRooted(root);
 
     /// <summary>Skips stack frames whose declaring type starts with the given prefix (for example a repository base layer).</summary>
     public QueryLedgerOptions IgnoreNamespace(string prefix)

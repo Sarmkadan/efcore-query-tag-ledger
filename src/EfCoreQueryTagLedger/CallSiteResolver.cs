@@ -108,10 +108,18 @@ public sealed partial class CallSiteResolver
         if (_options.SourceRoot is { Length: > 0 } root)
         {
             var normalizedRoot = root.Replace('\\', '/').TrimEnd('/') + "/";
-            if (normalized.StartsWith(normalizedRoot, StringComparison.OrdinalIgnoreCase))
+            // Windows drive roots are case-insensitive; Unix roots are compared exactly.
+            var comparison = QueryLedgerOptions.IsDriveRooted(root) ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
+            if (normalized.StartsWith(normalizedRoot, comparison))
             {
                 return normalized[normalizedRoot.Length..];
             }
+        }
+
+        // Deterministic CI builds map sources to "/_/<repo-relative path>".
+        if (normalized.StartsWith("/_/", StringComparison.Ordinal))
+        {
+            return normalized[3..];
         }
 
         var slash = normalized.LastIndexOf('/');

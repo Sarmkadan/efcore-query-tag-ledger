@@ -23,6 +23,50 @@ public class CallSiteResolverTests
     }
 
     [Fact]
+    public void TrimPath_DeterministicBuildPrefix_KeepsRepoRelativePath()
+    {
+        var resolver = new CallSiteResolver(new QueryLedgerOptions());
+        var site = resolver.FromTag("-- ledger-site: /_/src/Data/Repo.cs|1|M\nSELECT 1");
+        Assert.Equal("src/Data/Repo.cs", site!.File);
+    }
+
+    [Fact]
+    public void TrimPath_UnixRoot_IsCaseSensitive()
+    {
+        var resolver = new CallSiteResolver(new QueryLedgerOptions().RelativeTo("/home/ci/Repo"));
+        var site = resolver.FromTag("-- ledger-site: /home/ci/repo/src/A.cs|1|M\nSELECT 1");
+        Assert.Equal("A.cs", site!.File);
+    }
+
+    [Fact]
+    public void TrimPath_WindowsRoot_IsCaseInsensitive()
+    {
+        var resolver = new CallSiteResolver(new QueryLedgerOptions().RelativeTo("C:\\Build\\Repo"));
+        var site = resolver.FromTag("-- ledger-site: c:\\build\\repo\\src\\A.cs|1|M\nSELECT 1");
+        Assert.Equal("src/A.cs", site!.File);
+    }
+
+    [Fact]
+    public void RelativeTo_RelativeRoot_IsResolvedAgainstCurrentDirectory()
+    {
+        var options = new QueryLedgerOptions().RelativeTo(".");
+        Assert.Equal(Path.GetFullPath("."), options.SourceRoot);
+
+        var resolver = new CallSiteResolver(options);
+        var path = Path.Combine(Path.GetFullPath("."), "src", "A.cs");
+        var site = resolver.FromTag($"-- ledger-site: {path}|1|M\nSELECT 1");
+        Assert.Equal("src/A.cs", site!.File);
+    }
+
+    [Fact]
+    public void TrimPath_RootIsSiblingPrefix_NotStripped()
+    {
+        var resolver = new CallSiteResolver(new QueryLedgerOptions().RelativeTo("/src/app"));
+        var site = resolver.FromTag("-- ledger-site: /src/app2/X.cs|1|M\nSELECT 1");
+        Assert.Equal("X.cs", site!.File);
+    }
+
+    [Fact]
     public void FromTag_MultipleTags_LastWins()
     {
         var resolver = new CallSiteResolver(new QueryLedgerOptions());
