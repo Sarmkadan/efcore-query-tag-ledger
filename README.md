@@ -34,6 +34,12 @@ services.AddDbContext<ShopContext>(o => o
         .RelativeTo(repoRoot)));
 ```
 
+Gate the ledger with `Enabled` so it stays inert outside CI. When disabled, `UseQueryLedger` creates no file and adds no interceptor:
+
+```csharp
+    .UseQueryLedger(l => l.Enabled(Environment.GetEnvironmentVariable("CI") == "true"))
+```
+
 Capture the call site at compile time with `TagCallSite()` (uses `CallerFilePath`, `CallerLineNumber` and `CallerMemberName`):
 
 ```csharp

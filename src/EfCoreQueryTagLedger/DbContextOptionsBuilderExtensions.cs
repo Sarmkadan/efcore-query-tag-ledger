@@ -1,4 +1,5 @@
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Infrastructure;
 
 namespace EfCoreQueryTagLedger;
 
@@ -14,8 +15,14 @@ public static class DbContextOptionsBuilderExtensions
     {
         ArgumentNullException.ThrowIfNull(optionsBuilder);
         ArgumentNullException.ThrowIfNull(configure);
+        ThrowIfAlreadyRegistered(optionsBuilder);
         var options = new QueryLedgerOptions();
         configure(options);
+        if (!options.IsEnabled)
+        {
+            return optionsBuilder;
+        }
+
         return optionsBuilder.AddInterceptors(new CallSiteTagInterceptor(options, QueryLedger.Shared(options.StorePath)));
     }
 
@@ -26,9 +33,24 @@ public static class DbContextOptionsBuilderExtensions
     {
         ArgumentNullException.ThrowIfNull(optionsBuilder);
         ArgumentNullException.ThrowIfNull(ledger);
+        ThrowIfAlreadyRegistered(optionsBuilder);
         var options = new QueryLedgerOptions().Store(ledger.FilePath);
         configure?.Invoke(options);
+        if (!options.IsEnabled)
+        {
+            return optionsBuilder;
+        }
+
         return optionsBuilder.AddInterceptors(new CallSiteTagInterceptor(options, ledger));
+    }
+
+    private static void ThrowIfAlreadyRegistered(DbContextOptionsBuilder optionsBuilder)
+    {
+        var interceptors = optionsBuilder.Options.FindExtension<CoreOptionsExtension>()?.Interceptors;
+        if (interceptors is not null && interceptors.OfType<CallSiteTagInterceptor>().Any())
+        {
+            throw new InvalidOperationException("UseQueryLedger was already called on this DbContextOptionsBuilder. Configure the ledger once.");
+        }
     }
 
     /// <summary>

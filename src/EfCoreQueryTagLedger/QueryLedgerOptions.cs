@@ -8,6 +8,9 @@ public sealed class QueryLedgerOptions
     private readonly List<string> _ignored = [];
     private readonly List<string> _included = [];
 
+    /// <summary>Gets a value indicating whether <c>UseQueryLedger</c> registers the interceptor; when <c>false</c> nothing is created or added.</summary>
+    public bool IsEnabled { get; private set; } = true;
+
     /// <summary>Gets the path of the SQLite ledger database.</summary>
     public string StorePath { get; private set; } = "query-ledger.db";
 
@@ -31,6 +34,16 @@ public sealed class QueryLedgerOptions
 
     /// <summary>Gets the namespace prefixes that are treated as user code even if they look like framework code.</summary>
     public IReadOnlyList<string> IncludedNamespaces => _included;
+
+    /// <summary>
+    /// Enables or disables the ledger. When disabled, <c>UseQueryLedger</c> creates no file or directory and adds no
+    /// interceptor, so queries run unchanged. Enabled by default.
+    /// </summary>
+    public QueryLedgerOptions Enabled(bool enabled)
+    {
+        IsEnabled = enabled;
+        return this;
+    }
 
     /// <summary>Sets the SQLite ledger file.</summary>
     public QueryLedgerOptions Store(string path)
