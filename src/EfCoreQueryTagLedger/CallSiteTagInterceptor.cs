@@ -124,12 +124,17 @@ public sealed class CallSiteTagInterceptor : DbCommandInterceptor
             return;
         }
 
-        var normalized = SqlNormalizer.Normalize(text, _normalizerSettings);
+        // A stored procedure's CommandText is only the procedure name; the tokenizer would read it as SQL.
+        var normalized = command.CommandType == System.Data.CommandType.StoredProcedure
+            ? "EXEC " + text.Trim().ToUpperInvariant()
+            : SqlNormalizer.Normalize(text, _normalizerSettings);
         var fingerprint = QueryFingerprint.Compute(normalized);
         var site = _resolver.Resolve(text);
         _ledger.Record(_options.BuildLabel, site, fingerprint, normalized);
 
-        if (_options.CommentEnabled)
+        // Only Text commands take a leading comment: a comment before a procedure or table name makes the server
+        // reject the command.
+        if (_options.CommentEnabled && command.CommandType == System.Data.CommandType.Text)
         {
             command.CommandText = BuildComment(site, fingerprint) + "\n" + text;
         }
