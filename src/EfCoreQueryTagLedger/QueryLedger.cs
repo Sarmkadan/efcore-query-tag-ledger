@@ -22,6 +22,7 @@ public sealed class QueryLedger : IDisposable, IAsyncDisposable
     private static readonly ConcurrentDictionary<string, QueryLedger> _shared = new(StringComparer.Ordinal);
 
     private readonly string _connectionString;
+    private readonly bool _readOnly;
     private readonly Channel<WriteCommand> _queue;
     private readonly Task _writer;
     private readonly EventHandler _onProcessExit;
@@ -36,22 +37,38 @@ public sealed class QueryLedger : IDisposable, IAsyncDisposable
     /// Pending records are flushed on process exit; call <see cref="Dispose()"/> to flush deterministically.
     /// </remarks>
     public QueryLedger(string path)
+        : this(path, readOnly: false)
+    {
+    }
+
+    private QueryLedger(string path, bool readOnly)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(path);
         FilePath = Path.GetFullPath(path);
-        var directory = Path.GetDirectoryName(FilePath);
-        if (!string.IsNullOrEmpty(directory))
+        _readOnly = readOnly;
+        if (!readOnly)
         {
-            Directory.CreateDirectory(directory);
+            var directory = Path.GetDirectoryName(FilePath);
+            if (!string.IsNullOrEmpty(directory))
+            {
+                Directory.CreateDirectory(directory);
+            }
         }
 
         _connectionString = new SqliteConnectionStringBuilder
         {
             DataSource = FilePath,
-            Mode = SqliteOpenMode.ReadWriteCreate,
+            Mode = readOnly ? SqliteOpenMode.ReadOnly : SqliteOpenMode.ReadWriteCreate,
             Pooling = false,
         }.ToString();
-        EnsureSchema();
+        if (readOnly)
+        {
+            VerifySchema();
+        }
+        else
+        {
+            EnsureSchema();
+        }
 
         _queue = Channel.CreateBounded<WriteCommand>(new BoundedChannelOptions(QueueCapacity)
         {
@@ -73,11 +90,24 @@ public sealed class QueryLedger : IDisposable, IAsyncDisposable
         _shared.GetOrAdd(Path.GetFullPath(path), static p => new QueryLedger(p));
 
     /// <summary>
+    /// Opens an existing ledger file for reading only. The file is never created, its directories are not created,
+    /// and its contents, schema and journal mode are not modified.
+    /// </summary>
+    /// <exception cref="InvalidDataException">
+    /// The file is not a SQLite database, or it lacks the <c>builds</c>, <c>shapes</c> or <c>observations</c> table
+    /// (an empty file counts as lacking them).
+    /// </exception>
+    /// <exception cref="Microsoft.Data.Sqlite.SqliteException">The file cannot be opened, for example because it does not exist.</exception>
+    public static QueryLedger OpenReadOnly(string path) => new(path, readOnly: true);
+
+    /// <summary>
     /// Queues one execution of a query shape. Returns before the row is written; blocks only while the queue is full.
     /// </summary>
     /// <exception cref="ObjectDisposedException">The ledger has been disposed.</exception>
+    /// <exception cref="InvalidOperationException">The ledger was opened with <see cref="OpenReadOnly"/>.</exception>
     public void Record(string build, CallSite? site, string fingerprint, string normalizedSql)
     {
+        ThrowIfReadOnly();
         ArgumentException.ThrowIfNullOrWhiteSpace(build);
         ArgumentException.ThrowIfNullOrWhiteSpace(fingerprint);
         ArgumentNullException.ThrowIfNull(normalizedSql);
@@ -94,10 +124,11 @@ public sealed class QueryLedger : IDisposable, IAsyncDisposable
     /// <exception cref="InvalidOperationException">
     /// A background batch failed to commit since the last flush; the affected records were dropped.
     /// The underlying exception is the inner exception. The error is reported once and then cleared.
+    /// A read-only ledger has nothing queued, so this returns immediately.
     /// </exception>
     public void Flush()
     {
-        if (Volatile.Read(ref _disposed) == 0)
+        if (!_readOnly && Volatile.Read(ref _disposed) == 0)
         {
             var completion = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
             Enqueue(new FlushCommand(completion));
@@ -165,8 +196,10 @@ public sealed class QueryLedger : IDisposable, IAsyncDisposable
     /// Deletes all observations of a build so a re-run of the test suite starts from zero hit counts.
     /// First-seen information of shapes is kept. Returns after the deletion is committed.
     /// </summary>
+    /// <exception cref="InvalidOperationException">The ledger was opened with <see cref="OpenReadOnly"/>.</exception>
     public void ResetBuild(string build)
     {
+        ThrowIfReadOnly();
         ArgumentException.ThrowIfNullOrWhiteSpace(build);
         Enqueue(new ResetCommand(build));
         Flush();
@@ -219,6 +252,14 @@ public sealed class QueryLedger : IDisposable, IAsyncDisposable
         catch (InvalidOperationException)
         {
             // Nothing can report a write failure once the process is exiting.
+        }
+    }
+
+    private void ThrowIfReadOnly()
+    {
+        if (_readOnly)
+        {
+            throw new InvalidOperationException("The ledger was opened read-only.");
         }
     }
 
@@ -381,6 +422,32 @@ public sealed class QueryLedger : IDisposable, IAsyncDisposable
                 PRIMARY KEY(build, site_key, fingerprint));
             """);
         tx.Commit();
+    }
+
+    private void VerifySchema()
+    {
+        const int SqliteNotADatabase = 26;
+        try
+        {
+            using var connection = Open();
+            using var cmd = connection.CreateCommand();
+            cmd.CommandText = "SELECT name FROM sqlite_master WHERE type='table' AND name IN ('builds','shapes','observations');";
+            var found = new HashSet<string>(StringComparer.Ordinal);
+            using var reader = cmd.ExecuteReader();
+            while (reader.Read())
+            {
+                found.Add(reader.GetString(0));
+            }
+
+            if (!found.SetEquals(["builds", "shapes", "observations"]))
+            {
+                throw new InvalidDataException($"'{FilePath}' is not a query ledger database.");
+            }
+        }
+        catch (SqliteException ex) when (ex.SqliteErrorCode == SqliteNotADatabase)
+        {
+            throw new InvalidDataException($"'{FilePath}' is not a query ledger database.", ex);
+        }
     }
 
     private static SqliteCommand Prepare(SqliteConnection connection, SqliteTransaction tx, string sql, params string[] parameterNames)

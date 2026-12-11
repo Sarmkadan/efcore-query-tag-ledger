@@ -75,6 +75,51 @@ public sealed class CliTests : IDisposable
     }
 
     [Fact]
+    public void Builds_DoesNotModifyLedgerFile()
+    {
+        Seed();
+        _db.Ledger.Flush();
+        var before = File.ReadAllBytes(_db.LedgerPath);
+        var stamp = File.GetLastWriteTimeUtc(_db.LedgerPath);
+
+        var (code, _, _) = Run("builds", "--store", _db.LedgerPath);
+
+        Assert.Equal(CliRunner.Success, code);
+        Assert.Equal(before, File.ReadAllBytes(_db.LedgerPath));
+        Assert.Equal(stamp, File.GetLastWriteTimeUtc(_db.LedgerPath));
+    }
+
+    [Fact]
+    public void Diff_StoreIsNotSqlite_ReturnsLedgerError()
+    {
+        var store = Path.Combine(_db.Directory2, "notes.txt");
+        File.WriteAllText(store, "not a database, just text padding to exceed header size .....");
+        var (code, _, err) = Run("diff", "--store", store, "--from", "a", "--to", "b");
+        Assert.Equal(CliRunner.LedgerError, code);
+        Assert.Contains("is not a query ledger database", err, StringComparison.Ordinal);
+        Assert.DoesNotContain("Usage:", err, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Builds_EmptyFile_ReturnsLedgerErrorAndLeavesFileEmpty()
+    {
+        var store = Path.Combine(_db.Directory2, "empty.db");
+        File.WriteAllBytes(store, []);
+        var (code, _, _) = Run("builds", "--store", store);
+        Assert.Equal(CliRunner.LedgerError, code);
+        Assert.Equal(0, new FileInfo(store).Length);
+    }
+
+    [Fact]
+    public void Diff_OutputIsDirectory_ReturnsLedgerError()
+    {
+        Seed();
+        _db.Ledger.Flush();
+        var (code, _, _) = Run("diff", "--store", _db.LedgerPath, "--from", "1.4.1", "--to", "1.4.2", "--output", _db.Directory2);
+        Assert.Equal(CliRunner.LedgerError, code);
+    }
+
+    [Fact]
     public void UnknownOption_IsUsageError()
     {
         Assert.Equal(CliRunner.UsageError, Run("diff", "--bogus").Code);

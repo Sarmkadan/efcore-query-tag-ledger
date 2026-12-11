@@ -54,7 +54,7 @@ dotnet query-ledger diff --store artifacts/ledger.db --from 1.4.1 --to 1.4.2 \
   --format markdown --output artifacts/query-ledger.md --fail-on-change
 ```
 
-Post `artifacts/query-ledger.md` as a PR comment (for example with `gh pr comment --body-file`). Exit codes: `0` no changes (or no `--fail-on-change`), `1` changes found, `2` usage error.
+Post `artifacts/query-ledger.md` as a PR comment (for example with `gh pr comment --body-file`). Exit codes: `0` no changes (or no `--fail-on-change`), `1` changes found, `2` usage error, `3` ledger error (the store is not a readable query ledger, or the output cannot be written).
 
 Other commands:
 

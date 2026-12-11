@@ -1,4 +1,5 @@
 using System.Globalization;
+using Microsoft.Data.Sqlite;
 
 namespace EfCoreQueryTagLedger.Cli;
 
@@ -10,6 +11,7 @@ internal static class CliRunner
     public const int Success = 0;
     public const int ChangesFound = 1;
     public const int UsageError = 2;
+    public const int LedgerError = 3;
 
     private const string _usage = """
         Usage:
@@ -40,6 +42,11 @@ internal static class CliRunner
             stderr.WriteLine(_usage);
             return UsageError;
         }
+        catch (Exception ex) when (ex is InvalidDataException or SqliteException or IOException or UnauthorizedAccessException)
+        {
+            stderr.WriteLine("error: " + ex.Message);
+            return LedgerError;
+        }
     }
 
     private static int Help(TextWriter stdout)
@@ -55,7 +62,7 @@ internal static class CliRunner
             throw new CliException($"Ledger file '{args.Store}' does not exist.");
         }
 
-        return new QueryLedger(args.Store);
+        return QueryLedger.OpenReadOnly(args.Store);
     }
 
     private static int Diff(CliArguments args, TextWriter stdout)

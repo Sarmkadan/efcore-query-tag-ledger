@@ -41,6 +41,15 @@ public sealed class LedgerDiffTests : IDisposable
     }
 
     [Fact]
+    public void OpenReadOnly_RecordThrows()
+    {
+        Build141();
+        _db.Ledger.Flush();
+        using var readOnly = QueryLedger.OpenReadOnly(_db.LedgerPath);
+        Assert.Throws<InvalidOperationException>(() => readOnly.Record("1.4.3", null, "f", "SELECT 1"));
+    }
+
+    [Fact]
     public void Compare_SameBuild_HasNoChanges()
     {
         Build141();
