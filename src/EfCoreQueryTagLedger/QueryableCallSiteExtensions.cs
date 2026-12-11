@@ -30,7 +30,7 @@ public static class QueryableCallSiteExtensions
     internal static string FormatTag(string filePath, int lineNumber, string memberName)
     {
         var file = filePath.Replace('\n', ' ').Replace('\r', ' ');
-        var member = string.IsNullOrEmpty(memberName) ? "?" : memberName;
+        var member = string.IsNullOrEmpty(memberName) ? "?" : memberName.Replace('\n', ' ').Replace('\r', ' ');
         return string.Create(CultureInfo.InvariantCulture, $"{TagPrefix}{file}|{lineNumber}|{member}");
     }
 }

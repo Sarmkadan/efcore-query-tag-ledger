@@ -31,6 +31,42 @@ public class CallSiteResolverTests
     }
 
     [Fact]
+    public void FromTag_LineNumberOverflow_ReturnsNull()
+    {
+        var resolver = new CallSiteResolver(new QueryLedgerOptions());
+        Assert.Null(resolver.FromTag("-- ledger-site: a.cs|99999999999999999999|M\nSELECT 1"));
+    }
+
+    [Fact]
+    public void FromTag_TagInsideStringLiteral_IsIgnored()
+    {
+        var resolver = new CallSiteResolver(new QueryLedgerOptions());
+        Assert.Null(resolver.FromTag("SELECT 'x\n-- ledger-site: evil.cs|1|Evil\n'"));
+    }
+
+    [Fact]
+    public void FromTag_TagAfterSqlBody_IsIgnored()
+    {
+        var resolver = new CallSiteResolver(new QueryLedgerOptions());
+        Assert.Null(resolver.FromTag("SELECT 1\n-- ledger-site: late.cs|1|Late"));
+    }
+
+    [Fact]
+    public void FromTag_PipeInPath_UsesLastTwoSeparators()
+    {
+        var resolver = new CallSiteResolver(new QueryLedgerOptions());
+        var site = resolver.FromTag("-- ledger-site: /src/a|b/Repo.cs|7|Get\nSELECT 1");
+        Assert.Equal(new CallSite("Repo.cs", 7, "Get"), site);
+    }
+
+    [Fact]
+    public void FormatTag_NewlineInMember_IsSingleLine()
+    {
+        var tag = QueryableCallSiteExtensions.FormatTag("f.cs", 1, "A\nB");
+        Assert.DoesNotContain('\n', tag);
+    }
+
+    [Fact]
     public void Resolve_NoTagAndStackWalkDisabled_ReturnsNull()
     {
         var resolver = new CallSiteResolver(new QueryLedgerOptions().StackWalk(false));

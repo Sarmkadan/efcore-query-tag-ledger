@@ -45,15 +45,32 @@ public sealed partial class CallSiteResolver
     /// <summary>
     /// Parses the call-site tag that <c>TagCallSite</c> places in the SQL comment header.
     /// When several tags are present (composed queries), the last one wins as the outermost call.
+    /// Only the leading comment header is scanned, so text inside SQL literals or after the statement is ignored.
+    /// A tag whose line number does not fit in an <see cref="int"/> is treated as absent.
     /// </summary>
     public CallSite? FromTag(string commandText)
     {
         ArgumentNullException.ThrowIfNull(commandText);
         CallSite? result = null;
-        foreach (Match match in TagRegex().Matches(commandText))
+        using var reader = new StringReader(commandText);
+        string? text;
+        while ((text = reader.ReadLine()) is not null)
         {
-            var line = int.Parse(match.Groups["line"].Value, CultureInfo.InvariantCulture);
-            result = new CallSite(TrimPath(match.Groups["file"].Value), line, match.Groups["member"].Value);
+            if (string.IsNullOrWhiteSpace(text))
+            {
+                continue;
+            }
+
+            if (!text.StartsWith("--", StringComparison.Ordinal))
+            {
+                break;
+            }
+
+            var match = TagRegex().Match(text);
+            if (match.Success && int.TryParse(match.Groups["line"].Value, CultureInfo.InvariantCulture, out var line))
+            {
+                result = new CallSite(TrimPath(match.Groups["file"].Value), line, match.Groups["member"].Value);
+            }
         }
 
         return result;
@@ -158,7 +175,7 @@ public sealed partial class CallSiteResolver
         return lambda.Success ? lambda.Groups[1].Value : method.Name;
     }
 
-    [GeneratedRegex(@"^--\s*ledger-site: (?<file>[^|\r\n]*)\|(?<line>\d+)\|(?<member>[^\r\n]*?)\s*$", RegexOptions.Multiline)]
+    [GeneratedRegex(@"^--\s*ledger-site: (?<file>.*)\|(?<line>\d+)\|(?<member>[^\r\n]*?)\s*$")]
     private static partial Regex TagRegex();
 
     [GeneratedRegex(@"^<([^>]+)>")]
