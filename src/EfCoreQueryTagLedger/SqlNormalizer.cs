@@ -26,7 +26,7 @@ public static class SqlNormalizer
     {
         ArgumentNullException.ThrowIfNull(sql);
         ArgumentNullException.ThrowIfNull(settings);
-        var tokens = Fold(Tokenize(sql), settings.FoldSingleValueEquality);
+        var tokens = Fold(FoldUnarySigns(Tokenize(sql)), settings.FoldSingleValueEquality);
         return Join(tokens);
     }
 
@@ -186,6 +186,35 @@ public static class SqlNormalizer
         return previous is ")" or "]"
             || (previous.Length > 0 && IsWordChar(previous[0]))
             || (previous.Length > 1 && previous[0] is '"' or '`' or '[');
+    }
+
+    // Tokens after which a "-" or "+" starts an operand, so a sign directly before a placeholder is part of the literal.
+    private static readonly HashSet<string> UnarySignPrecedingTokens = new(StringComparer.Ordinal)
+    {
+        "(", ",", "=", "<>", "!=", "<", ">", "<=", ">=", "AND", "OR", "NOT", "WHEN", "THEN", "ELSE", "BETWEEN",
+        "SELECT", "WHERE", "ON", "LIMIT", "OFFSET", "RETURN", "RETURNING", "BY", "IN", "||", "*", "/", "%", "+", "-",
+    };
+
+    // Collapses a sign and the placeholder after it into one placeholder when the sign is unary, so "> -1" and "> 1"
+    // share a shape. After an operand ("?", ")", a quoted identifier or a word outside the list) the sign is binary subtraction and is kept.
+    internal static List<string> FoldUnarySigns(List<string> tokens)
+    {
+        var result = new List<string>(tokens.Count);
+        for (var i = 0; i < tokens.Count; i++)
+        {
+            if (tokens[i] is "-" or "+"
+                && i + 1 < tokens.Count && tokens[i + 1] == Placeholder
+                && (result.Count == 0 || UnarySignPrecedingTokens.Contains(result[^1])))
+            {
+                result.Add(Placeholder);
+                i++;
+                continue;
+            }
+
+            result.Add(tokens[i]);
+        }
+
+        return result;
     }
 
     internal static List<string> Fold(List<string> tokens, bool foldSingleValueEquality)
