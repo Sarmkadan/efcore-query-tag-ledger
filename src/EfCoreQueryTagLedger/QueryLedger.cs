@@ -26,6 +26,8 @@ public sealed class QueryLedger : IDisposable, IAsyncDisposable
     private readonly Channel<WriteCommand> _queue;
     private readonly Task _writer;
     private readonly EventHandler _onProcessExit;
+    private readonly Lock _schemaLock = new();
+    private volatile bool _schemaReady;
     private Exception? _writeFault;
     private int _disposed;
 
@@ -288,40 +290,46 @@ public sealed class QueryLedger : IDisposable, IAsyncDisposable
     private async Task RunWriterAsync()
     {
         var batch = new List<WriteCommand>(BatchLimit);
-        SqliteConnection? connection = null;
-        try
+        while (await _queue.Reader.WaitToReadAsync().ConfigureAwait(false))
         {
-            while (await _queue.Reader.WaitToReadAsync().ConfigureAwait(false))
+            batch.Clear();
+            while (batch.Count < BatchLimit && _queue.Reader.TryRead(out var command))
             {
-                batch.Clear();
-                while (batch.Count < BatchLimit && _queue.Reader.TryRead(out var command))
-                {
-                    batch.Add(command);
-                }
+                batch.Add(command);
+            }
 
-                try
+            try
+            {
+                WriteBatchWithRecovery(batch);
+            }
+            catch (Exception ex)
+            {
+                Interlocked.CompareExchange(ref _writeFault, ex, null);
+            }
+            finally
+            {
+                foreach (var flush in batch.OfType<FlushCommand>())
                 {
-                    connection ??= Open();
-                    WriteBatch(connection, batch);
-                }
-                catch (Exception ex)
-                {
-                    connection?.Dispose();
-                    connection = null;
-                    Interlocked.CompareExchange(ref _writeFault, ex, null);
-                }
-                finally
-                {
-                    foreach (var flush in batch.OfType<FlushCommand>())
-                    {
-                        flush.Completion.TrySetResult();
-                    }
+                    flush.Completion.TrySetResult();
                 }
             }
         }
-        finally
+    }
+
+    private void WriteBatchWithRecovery(List<WriteCommand> batch)
+    {
+        // A connection per batch: a cached WAL connection would keep reading and writing a file that was deleted or replaced.
+        try
         {
-            connection?.Dispose();
+            using var connection = Open();
+            WriteBatch(connection, batch);
+        }
+        catch (SqliteException ex) when (IsMissingTable(ex))
+        {
+            // The file was replaced by one without tables. Recreate the schema and retry once.
+            _schemaReady = false;
+            using var connection = Open();
+            WriteBatch(connection, batch);
         }
     }
 
@@ -386,6 +394,26 @@ public sealed class QueryLedger : IDisposable, IAsyncDisposable
 
     private SqliteConnection Open()
     {
+        if (!_readOnly)
+        {
+            var file = new FileInfo(FilePath);
+            if (!file.Exists || file.Length == 0)
+            {
+                // A missing or zero-byte file has no tables; WAL mode can also leave the main file empty until a checkpoint.
+                _schemaReady = false;
+            }
+
+            if (!_schemaReady)
+            {
+                EnsureSchema();
+            }
+        }
+
+        return OpenRaw();
+    }
+
+    private SqliteConnection OpenRaw()
+    {
         var connection = new SqliteConnection(_connectionString);
         connection.Open();
         using var pragma = connection.CreateCommand();
@@ -396,33 +424,40 @@ public sealed class QueryLedger : IDisposable, IAsyncDisposable
 
     private void EnsureSchema()
     {
-        using var connection = Open();
-        using (var journal = connection.CreateCommand())
+        lock (_schemaLock)
         {
-            // journal_mode cannot be changed inside a transaction; WAL lets readers proceed while a writer commits.
-            journal.CommandText = "PRAGMA journal_mode = WAL;";
-            journal.ExecuteScalar();
-        }
+            using var connection = OpenRaw();
+            using (var journal = connection.CreateCommand())
+            {
+                // journal_mode cannot be changed inside a transaction; WAL lets readers proceed while a writer commits.
+                journal.CommandText = "PRAGMA journal_mode = WAL;";
+                journal.ExecuteScalar();
+            }
 
-        using var tx = connection.BeginTransaction();
-        Execute(connection, tx, """
-            CREATE TABLE IF NOT EXISTS builds(
-                label TEXT PRIMARY KEY,
-                created_utc TEXT NOT NULL);
-            CREATE TABLE IF NOT EXISTS shapes(
-                fingerprint TEXT PRIMARY KEY,
-                normalized_sql TEXT NOT NULL,
-                first_seen_build TEXT NOT NULL);
-            CREATE TABLE IF NOT EXISTS observations(
-                build TEXT NOT NULL,
-                site_key TEXT NOT NULL,
-                fingerprint TEXT NOT NULL,
-                location TEXT NOT NULL,
-                hit_count INTEGER NOT NULL,
-                PRIMARY KEY(build, site_key, fingerprint));
-            """);
-        tx.Commit();
+            using var tx = connection.BeginTransaction();
+            Execute(connection, tx, """
+                CREATE TABLE IF NOT EXISTS builds(
+                    label TEXT PRIMARY KEY,
+                    created_utc TEXT NOT NULL);
+                CREATE TABLE IF NOT EXISTS shapes(
+                    fingerprint TEXT PRIMARY KEY,
+                    normalized_sql TEXT NOT NULL,
+                    first_seen_build TEXT NOT NULL);
+                CREATE TABLE IF NOT EXISTS observations(
+                    build TEXT NOT NULL,
+                    site_key TEXT NOT NULL,
+                    fingerprint TEXT NOT NULL,
+                    location TEXT NOT NULL,
+                    hit_count INTEGER NOT NULL,
+                    PRIMARY KEY(build, site_key, fingerprint));
+                """);
+            tx.Commit();
+            _schemaReady = true;
+        }
     }
+
+    private static bool IsMissingTable(SqliteException ex) =>
+        ex.SqliteErrorCode == 1 && ex.Message.Contains("no such table", StringComparison.Ordinal);
 
     private void VerifySchema()
     {
