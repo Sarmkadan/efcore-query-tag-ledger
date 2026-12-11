@@ -80,4 +80,49 @@ public sealed class CliTests : IDisposable
         Assert.Equal(CliRunner.UsageError, Run("diff", "--bogus").Code);
         Assert.Equal(CliRunner.UsageError, Run().Code);
     }
+
+    [Theory]
+    [InlineData("--help")]
+    [InlineData("-h")]
+    [InlineData("help")]
+    public void Help_LongFlag_PrintsUsageToStdoutAndReturnsZero(string flag)
+    {
+        var (code, output, err) = Run(flag);
+        Assert.Equal(CliRunner.Success, code);
+        Assert.Contains("Usage:", output, StringComparison.Ordinal);
+        Assert.Empty(err);
+    }
+
+    [Fact]
+    public void Help_AfterCommand_PrintsUsage()
+    {
+        var (code, output, _) = Run("diff", "--help");
+        Assert.Equal(CliRunner.Success, code);
+        Assert.Contains("Usage:", output, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Diff_EqualsSyntax_Works()
+    {
+        Seed();
+        var (code, output, _) = Run("diff", "--store=" + _db.LedgerPath, "--from=1.4.1", "--to=1.4.2", "--format=text");
+        Assert.Equal(CliRunner.Success, code);
+        Assert.StartsWith("Query ledger 1.4.1 -> 1.4.2:", output, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void EqualsSyntax_EmptyValue_IsUsageError()
+    {
+        var (code, _, err) = Run("diff", "--from=");
+        Assert.Equal(CliRunner.UsageError, code);
+        Assert.Contains("requires a value", err, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void EqualsSyntax_OnFlag_IsUsageError()
+    {
+        var (code, _, err) = Run("diff", "--fail-on-change=true");
+        Assert.Equal(CliRunner.UsageError, code);
+        Assert.Contains("does not take a value", err, StringComparison.Ordinal);
+    }
 }

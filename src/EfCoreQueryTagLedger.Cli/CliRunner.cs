@@ -16,6 +16,8 @@ internal static class CliRunner
           query-ledger diff --from <build> --to <build> [--store ledger.db] [--format markdown|text] [--output file] [--fail-on-change]
           query-ledger builds [--store ledger.db]
           query-ledger show --build <build> [--store ledger.db]
+          query-ledger help | --help | -h
+        Options also accept the --name=value form.
         """;
 
     public static int Run(string[] args, TextWriter stdout, TextWriter stderr)

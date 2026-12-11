@@ -23,36 +23,55 @@ internal sealed class CliArguments
 
     public static CliArguments Parse(IReadOnlyList<string> args)
     {
+        if (args.Any(a => a is "--help" or "-h" or "-?")
+            || (args.Count > 0 && string.Equals(args[0], "help", StringComparison.OrdinalIgnoreCase)))
+        {
+            return new CliArguments { Command = "help" };
+        }
+
         if (args.Count == 0 || args[0].StartsWith('-'))
         {
-            throw new CliException("Missing command. Use one of: diff, builds, show.");
+            throw new CliException("Missing command. Use one of: diff, builds, show, help.");
         }
 
         var result = new CliArguments { Command = args[0].ToLowerInvariant() };
         for (var i = 1; i < args.Count; i++)
         {
             var name = args[i];
+            string? inline = null;
+            var eq = name.IndexOf('=', StringComparison.Ordinal);
+            if (name.StartsWith("--", StringComparison.Ordinal) && eq >= 0)
+            {
+                inline = name[(eq + 1)..];
+                name = name[..eq];
+            }
+
             switch (name)
             {
                 case "--store" or "--db":
-                    result.Store = Value(args, ref i);
+                    result.Store = Value(args, ref i, name, inline);
                     break;
                 case "--from":
-                    result.From = Value(args, ref i);
+                    result.From = Value(args, ref i, name, inline);
                     break;
                 case "--to":
-                    result.To = Value(args, ref i);
+                    result.To = Value(args, ref i, name, inline);
                     break;
                 case "--format":
-                    result.Format = Value(args, ref i);
+                    result.Format = Value(args, ref i, name, inline);
                     break;
                 case "--output" or "-o":
-                    result.Output = Value(args, ref i);
+                    result.Output = Value(args, ref i, name, inline);
                     break;
                 case "--build":
-                    result.Build = Value(args, ref i);
+                    result.Build = Value(args, ref i, name, inline);
                     break;
                 case "--fail-on-change":
+                    if (inline is not null)
+                    {
+                        throw new CliException("Option '--fail-on-change' does not take a value.");
+                    }
+
                     result.FailOnChange = true;
                     break;
                 default:
@@ -63,11 +82,21 @@ internal sealed class CliArguments
         return result;
     }
 
-    private static string Value(IReadOnlyList<string> args, ref int i)
+    private static string Value(IReadOnlyList<string> args, ref int i, string name, string? inline)
     {
+        if (inline is not null)
+        {
+            if (inline.Length == 0)
+            {
+                throw new CliException($"Option '{name}' requires a value.");
+            }
+
+            return inline;
+        }
+
         if (i + 1 >= args.Count || args[i + 1].StartsWith("--", StringComparison.Ordinal))
         {
-            throw new CliException($"Option '{args[i]}' requires a value.");
+            throw new CliException($"Option '{name}' requires a value.");
         }
 
         i++;
