@@ -120,4 +120,44 @@ public class SqlNormalizerTests
             "SELECT A FROM T WHERE ID = ? + ?",
             SqlNormalizer.Normalize("SELECT a FROM t WHERE id = @p0 + 1", settings));
     }
+
+    [Fact]
+    public void Normalize_BracketIdentifierWithEscapedBracket_IsOneToken()
+    {
+        Assert.Equal("SELECT [a]]b] FROM [dbo].[T]", SqlNormalizer.Normalize("SELECT [a]]b] FROM [dbo].[T]"));
+    }
+
+    [Fact]
+    public void Normalize_ArrayConstructor_LiteralsAreStripped()
+    {
+        var a = SqlNormalizer.Normalize("SELECT ARRAY[1,2,3]");
+        var b = SqlNormalizer.Normalize("SELECT ARRAY[4,5,6]");
+        Assert.Equal(a, b);
+        Assert.DoesNotContain(a, c => char.IsDigit(c));
+
+        var secret = SqlNormalizer.Normalize("SELECT ARRAY['secret']");
+        Assert.DoesNotContain("secret", secret);
+    }
+
+    [Fact]
+    public void Normalize_ArraySubscript_IsPlaceholder()
+    {
+        var a = SqlNormalizer.Normalize("SELECT tags[1] FROM t");
+        Assert.Equal(SqlNormalizer.Normalize("SELECT tags[2] FROM t"), a);
+        Assert.DoesNotContain(a, c => char.IsDigit(c));
+    }
+
+    [Fact]
+    public void Normalize_BracketAfterWhitespace_StaysIdentifier()
+    {
+        Assert.Equal(
+            "SELECT X FROM [Order Details] AS [o]",
+            SqlNormalizer.Normalize("SELECT x FROM [Order Details] AS [o]"));
+    }
+
+    [Fact]
+    public void Normalize_UnterminatedBracket_DoesNotThrow()
+    {
+        Assert.Equal("SELECT [oops", SqlNormalizer.Normalize("SELECT [oops"));
+    }
 }

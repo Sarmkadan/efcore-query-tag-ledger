@@ -34,8 +34,10 @@ public static class SqlNormalizer
     {
         var tokens = new List<string>();
         var i = 0;
+        var previousEnd = -1;
         while (i < sql.Length)
         {
+            var emitted = tokens.Count;
             var c = sql[i];
             if (char.IsWhiteSpace(c))
             {
@@ -64,10 +66,14 @@ public static class SqlNormalizer
                 tokens.Add(sql[i..end]);
                 i = end;
             }
+            else if (c == '[' && IsArrayBracket(tokens, previousEnd, i))
+            {
+                tokens.Add("[");
+                i++;
+            }
             else if (c == '[')
             {
-                var end = sql.IndexOf(']', i + 1);
-                end = end < 0 ? sql.Length : end + 1;
+                var end = SkipBracketIdentifier(sql, i);
                 tokens.Add(sql[i..end]);
                 i = end;
             }
@@ -136,9 +142,39 @@ public static class SqlNormalizer
                     i++;
                 }
             }
+
+            if (tokens.Count > emitted)
+            {
+                previousEnd = i;
+            }
         }
 
         return tokens;
+    }
+
+    // "[" right after ARRAY, or right after a word, quoted identifier, ")" or "]" with no gap, is an array
+    // constructor or subscript; its contents are tokenized as ordinary SQL so literals become placeholders.
+    private static bool IsArrayBracket(List<string> tokens, int previousEnd, int index)
+    {
+        if (tokens.Count == 0)
+        {
+            return false;
+        }
+
+        var previous = tokens[^1];
+        if (previous == "ARRAY")
+        {
+            return true;
+        }
+
+        if (previousEnd != index)
+        {
+            return false;
+        }
+
+        return previous is ")" or "]"
+            || (previous.Length > 0 && IsWordChar(previous[0]))
+            || (previous.Length > 1 && previous[0] is '"' or '`' or '[');
     }
 
     internal static List<string> Fold(List<string> tokens, bool foldSingleValueEquality)
@@ -305,6 +341,29 @@ public static class SqlNormalizer
             if (s[i] == quote)
             {
                 if (Peek(s, i + 1) == quote)
+                {
+                    i += 2;
+                    continue;
+                }
+
+                return i + 1;
+            }
+
+            i++;
+        }
+
+        return s.Length;
+    }
+
+    // A bracket-quoted identifier ends at the first "]" that is not doubled ("]]" is an escaped bracket).
+    private static int SkipBracketIdentifier(string s, int start)
+    {
+        var i = start + 1;
+        while (i < s.Length)
+        {
+            if (s[i] == ']')
+            {
+                if (Peek(s, i + 1) == ']')
                 {
                     i += 2;
                     continue;
