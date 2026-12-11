@@ -136,7 +136,7 @@ public sealed partial class CallSiteResolver
         var typeName = method.DeclaringType?.FullName ?? string.Empty;
         foreach (var prefix in _frameworkPrefixes)
         {
-            if (typeName.StartsWith(prefix, StringComparison.Ordinal) && !IsAllowed(typeName))
+            if (MatchesNamespace(typeName, prefix) && !IsAllowed(typeName))
             {
                 return true;
             }
@@ -144,7 +144,7 @@ public sealed partial class CallSiteResolver
 
         foreach (var prefix in _options.IgnoredNamespaces)
         {
-            if (typeName.StartsWith(prefix, StringComparison.Ordinal))
+            if (MatchesNamespace(typeName, prefix))
             {
                 return true;
             }
@@ -157,13 +157,30 @@ public sealed partial class CallSiteResolver
     {
         foreach (var prefix in _options.IncludedNamespaces)
         {
-            if (typeName.StartsWith(prefix, StringComparison.Ordinal))
+            if (MatchesNamespace(typeName, prefix))
             {
                 return true;
             }
         }
 
         return false;
+    }
+
+    // A prefix without a trailing dot must end on a namespace or nested-type boundary,
+    // so "Xunit" matches "Xunit.Sdk.X" and "Xunit+Nested" but not "XunitHelpers.Probe".
+    private static bool MatchesNamespace(string typeName, string prefix)
+    {
+        if (prefix.EndsWith('.'))
+        {
+            return typeName.StartsWith(prefix, StringComparison.Ordinal);
+        }
+
+        if (!typeName.StartsWith(prefix, StringComparison.Ordinal))
+        {
+            return false;
+        }
+
+        return typeName.Length == prefix.Length || typeName[prefix.Length] is '.' or '+';
     }
 
     private static string MemberName(MethodBase method)
