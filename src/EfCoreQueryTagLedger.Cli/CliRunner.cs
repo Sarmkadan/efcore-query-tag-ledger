@@ -73,6 +73,8 @@ internal static class CliRunner
         }
 
         var ledger = OpenExisting(args);
+        EnsureBuildExists(ledger, args.From);
+        EnsureBuildExists(ledger, args.To);
         var diff = LedgerDiff.Compare(ledger, args.From, args.To);
         var text = DiffFormatter.Format(diff, args.Format);
         if (args.Output is not null)
@@ -113,11 +115,35 @@ internal static class CliRunner
         }
 
         var ledger = OpenExisting(args);
+        EnsureBuildExists(ledger, args.Build);
         foreach (var e in ledger.GetEntries(args.Build))
         {
             stdout.WriteLine(string.Create(CultureInfo.InvariantCulture, $"{e.Fingerprint}\t{e.HitCount}\t{e.Location}\t{e.NormalizedSql}"));
         }
 
         return Success;
+    }
+
+    private static void EnsureBuildExists(QueryLedger ledger, string build)
+    {
+        var builds = ledger.GetBuilds();
+        if (builds.Contains(build, StringComparer.Ordinal))
+        {
+            return;
+        }
+
+        if (builds.Count == 0)
+        {
+            throw new CliException($"Build '{build}' not found in {ledger.FilePath}. The ledger has no builds yet.");
+        }
+
+        var shown = builds.TakeLast(10).ToList();
+        var hidden = builds.Count - shown.Count;
+        var known = string.Join(", ", shown) + (hidden > 0 ? $" (and {hidden} more)" : string.Empty);
+        var candidates = builds
+            .Where(b => string.Equals(b.Trim(), build.Trim(), StringComparison.OrdinalIgnoreCase))
+            .ToList();
+        var hint = candidates.Count == 1 ? $" Did you mean '{candidates[0]}'?" : string.Empty;
+        throw new CliException($"Build '{build}' not found in {ledger.FilePath}. Known builds: {known}.{hint}");
     }
 }

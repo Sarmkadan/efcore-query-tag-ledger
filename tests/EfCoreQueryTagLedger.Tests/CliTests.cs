@@ -27,6 +27,8 @@ public sealed class CliTests : IDisposable
         {
             _ = ctx.Blogs.OrderBy(b => b.Name).TagCallSite("Repo.cs", 1, "List").ToList();
         }
+
+        _db.Ledger.Flush();
     }
 
     [Fact]
@@ -169,5 +171,60 @@ public sealed class CliTests : IDisposable
         var (code, _, err) = Run("diff", "--fail-on-change=true");
         Assert.Equal(CliRunner.UsageError, code);
         Assert.Contains("does not take a value", err, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Diff_UnknownBuild_ListsKnownBuilds()
+    {
+        Seed();
+        var (code, _, err) = Run("diff", "--store", _db.LedgerPath, "--from", "1.4.1", "--to", "9.9.9");
+        Assert.Equal(CliRunner.UsageError, code);
+        Assert.Contains("Build '9.9.9' not found", err, StringComparison.Ordinal);
+        Assert.Contains("Known builds: 1.4.1, 1.4.2", err, StringComparison.Ordinal);
+        Assert.DoesNotContain("Parameter", err, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Show_UnknownBuild_IsUsageError()
+    {
+        Seed();
+        var (code, output, _) = Run("show", "--store", _db.LedgerPath, "--build", "nope");
+        Assert.Equal(CliRunner.UsageError, code);
+        Assert.Empty(output);
+    }
+
+    [Fact]
+    public void Show_KnownBuild_PrintsTabSeparatedEntry()
+    {
+        Seed();
+        var (code, output, _) = Run("show", "--store", _db.LedgerPath, "--build", "1.4.1");
+        Assert.Equal(CliRunner.Success, code);
+        var line = Assert.Single(output.Split('\n', StringSplitOptions.RemoveEmptyEntries).Select(l => l.TrimEnd('\r')));
+        var fields = line.Split('\t');
+        Assert.Equal(4, fields.Length);
+        Assert.StartsWith("Repo.cs:", fields[2], StringComparison.Ordinal);
+        Assert.StartsWith("SELECT", fields[3], StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Diff_UnknownBuild_CaseTypo_SuggestsLabel()
+    {
+        using (var ctx = _db.Create("Release-1"))
+        {
+            _ = ctx.Blogs.OrderBy(b => b.Id).TagCallSite("Repo.cs", 1, "List").ToList();
+        }
+
+        _db.Ledger.Flush();
+        var (code, _, err) = Run("diff", "--store", _db.LedgerPath, "--from", "Release-1", "--to", "release-1");
+        Assert.Equal(CliRunner.UsageError, code);
+        Assert.Contains("Did you mean 'Release-1'?", err, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Diff_EmptyLedger_SaysNoBuilds()
+    {
+        var (code, _, err) = Run("diff", "--store", _db.LedgerPath, "--from", "a", "--to", "b");
+        Assert.Equal(CliRunner.UsageError, code);
+        Assert.Contains("The ledger has no builds yet.", err, StringComparison.Ordinal);
     }
 }
