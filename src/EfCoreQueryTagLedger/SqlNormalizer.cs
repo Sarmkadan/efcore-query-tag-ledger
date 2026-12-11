@@ -52,8 +52,7 @@ public static class SqlNormalizer
             }
             else if (c == '/' && Peek(sql, i + 1) == '*')
             {
-                var end = sql.IndexOf("*/", i + 2, StringComparison.Ordinal);
-                i = end < 0 ? sql.Length : end + 2;
+                i = SkipBlockComment(sql, i);
             }
             else if (c == '\'')
             {
@@ -108,6 +107,17 @@ public static class SqlNormalizer
                 i = SkipWord(sql, i + 1);
                 tokens.Add(Placeholder);
             }
+            else if (c == '$' && DollarQuoteTag(sql, i) is { Length: > 0 } tag)
+            {
+                var close = sql.IndexOf(tag, i + tag.Length, StringComparison.Ordinal);
+                i = close < 0 ? sql.Length : close + tag.Length;
+                tokens.Add(Placeholder);
+            }
+            else if (c == '$' && (char.IsLetter(Peek(sql, i + 1)) || Peek(sql, i + 1) == '_'))
+            {
+                i = SkipWord(sql, i + 1);
+                tokens.Add(Placeholder);
+            }
             else if (c == '?')
             {
                 tokens.Add(Placeholder);
@@ -119,7 +129,8 @@ public static class SqlNormalizer
                 var word = sql[i..end];
                 if (word.Length == 1 && "NnEeXx".Contains(word[0], StringComparison.Ordinal) && Peek(sql, end) == '\'')
                 {
-                    i = SkipQuoted(sql, end, '\'');
+                    // Postgres escape strings (E'...') treat a backslash as an escape character; other prefixes do not.
+                    i = word[0] is 'E' or 'e' ? SkipQuotedWithBackslash(sql, end) : SkipQuoted(sql, end, '\'');
                     tokens.Add(Placeholder);
                 }
                 else
@@ -350,6 +361,83 @@ public static class SqlNormalizer
             }
 
             i++;
+        }
+
+        return s.Length;
+    }
+
+    // Escape-string literal: a backslash escapes the next character, a doubled quote is still an escaped quote.
+    private static int SkipQuotedWithBackslash(string s, int start)
+    {
+        var i = start + 1;
+        while (i < s.Length)
+        {
+            if (s[i] == '\\')
+            {
+                i += 2;
+                continue;
+            }
+
+            if (s[i] == '\'')
+            {
+                if (Peek(s, i + 1) == '\'')
+                {
+                    i += 2;
+                    continue;
+                }
+
+                return i + 1;
+            }
+
+            i++;
+        }
+
+        return s.Length;
+    }
+
+    // Returns the Postgres dollar-quote delimiter opening at start ("$$" or "$tag$"), or empty when "$" does not open one.
+    private static string DollarQuoteTag(string s, int start)
+    {
+        var i = start + 1;
+        if (Peek(s, i) == '$')
+        {
+            return "$$";
+        }
+
+        if (!(char.IsLetter(Peek(s, i)) || Peek(s, i) == '_'))
+        {
+            return string.Empty;
+        }
+
+        i = SkipWord(s, i);
+        return Peek(s, i) == '$' ? s[start..(i + 1)] : string.Empty;
+    }
+
+    // Block comments nest in Postgres and SQL Server; the comment ends where its opening count returns to zero.
+    private static int SkipBlockComment(string s, int start)
+    {
+        var depth = 0;
+        var i = start;
+        while (i < s.Length)
+        {
+            if (s[i] == '/' && Peek(s, i + 1) == '*')
+            {
+                depth++;
+                i += 2;
+            }
+            else if (s[i] == '*' && Peek(s, i + 1) == '/')
+            {
+                depth--;
+                i += 2;
+                if (depth == 0)
+                {
+                    return i;
+                }
+            }
+            else
+            {
+                i++;
+            }
         }
 
         return s.Length;
